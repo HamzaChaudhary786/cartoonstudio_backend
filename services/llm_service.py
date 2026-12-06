@@ -262,7 +262,10 @@ class LLMService:
             "      ]\n"
             "    }\n"
             "  ]\n"
-            "}"
+            "}\n"
+            "STRICT DIALOGUE vs VISUAL ISOLATION RULES:\n"
+            "- NEVER copy visual_cue, visual_prompt, stage actions, camera notes, or lighting descriptions into dialogue_lines.\n"
+            "- ONLY characters speaking dialogue use speaker='hero' or 'companion'. Any Narrator line MUST use speaker='narrator' so zero character models lip-sync narration or visual text."
         )
 
         user_prompt = (
@@ -300,39 +303,62 @@ class LLMService:
 
                 scenes: List[Scene] = []
                 for idx, sc in enumerate(raw_scenes):
+                    vis_cue = (sc.get("visual_cue") or sc.get("visual_prompt") or req.story_prompt)[:240]
+                    vis_prompt = (sc.get("visual_prompt") or vis_cue).strip()
+                    vis_combined = f"{vis_cue} {vis_prompt}".strip()
                     cam = sc.get("camera_movement", "zoom_in")
                     if cam not in valid_cams:
                         cam = "zoom_in"
-                    env = sc.get("environment", "royal_garden")
+                    env = sc.get("environment", "")
                     if env not in valid_envs:
-                        env = cls._infer_environment(sc.get("visual_prompt", ""), req.style_preset)
-                    tod = sc.get("time_of_day", "morning")
+                        env = cls._infer_environment(vis_combined, req.style_preset)
+                    elif env in ("sunny_park", "royal_garden", "enchanted_forest") and vis_combined:
+                        vis_env = cls._infer_environment(vis_combined, req.style_preset)
+                        if vis_env and vis_env != "sunny_park":
+                            env = vis_env
+                    tod = sc.get("time_of_day", "")
                     if tod not in ("morning", "sunset", "night"):
-                        tod = "sunset"
-                    wth = sc.get("weather", "sparkles")
+                        v_low_t = vis_combined.lower()
+                        tod = "night" if any(k in v_low_t for k in ("night", "moon", "starry", "midnight")) else ("sunset" if any(k in v_low_t for k in ("sunset", "dusk", "evening")) else "morning")
+                    wth = sc.get("weather", "")
                     if wth not in valid_wth:
-                        wth = "sparkles"
-                    act = sc.get("action", "walk")
+                        wth = cls._infer_weather(env, "walk", vis_combined)
+                    v_act, v_cact, _, _ = cls._infer_scene_action_and_prop(vis_combined, default_action="walk")
+                    act = sc.get("action", "")
                     if act not in valid_actions:
-                        act = "walk"
-                    c_act = sc.get("companion_action", act)
+                        act = v_act
+                    elif act in ("walk", "talk", "idle") and v_act not in ("walk", "talk", "idle"):
+                        act = v_act
+                    c_act = sc.get("companion_action", "")
                     if c_act not in valid_actions:
-                        c_act = act
+                        c_act = v_cact if v_cact not in ("idle", "") else act
+                    elif c_act in ("walk", "talk", "idle") and v_cact not in ("walk", "talk", "idle"):
+                        c_act = v_cact
 
+                    vis_cue = (sc.get("visual_cue") or sc.get("visual_prompt") or req.story_prompt)[:240]
+                    vis_prompt = (sc.get("visual_prompt") or vis_cue).strip()
+                    vis_norm = re.sub(r"\s+", " ", f"{vis_cue} {vis_prompt}").strip().lower()
                     d_lines: List[DialogueLine] = []
                     narr_parts: List[str] = []
                     total_dur = 0.0
                     for ln in sc.get("dialogue_lines") or []:
-                        spk = ln.get("speaker", "hero")
+                        spk = (ln.get("speaker") or "hero").strip().lower()
+                        spk_name_raw = (ln.get("speaker_name") or "").strip()
+                        spk_name_low = spk_name_raw.lower()
+                        if spk_name_low.startswith(("visual", "camera", "lighting", "sfx", "sound effect")):
+                            continue
                         if spk not in ("hero", "companion", "narrator"):
                             spk = "hero"
+                        if any(k in spk_name_low for k in ("narrator", "storyteller", "voiceover")):
+                            spk = "narrator"
                         if spk == "companion" and not companion:
                             spk = "narrator"
-                        spk_name = ln.get("speaker_name") or (
+                        spk_name = spk_name_raw or (
                             comp_name if spk == "companion" else ("Narrator" if spk == "narrator" else char.name)
                         )
                         txt = (ln.get("text") or "").strip()
-                        if not txt:
+                        txt_low = re.sub(r"\s+", " ", txt).lower()
+                        if not txt or (len(txt_low) > 18 and txt_low in vis_norm):
                             continue
                         v_id = comp_voice if spk == "companion" else (narr_voice if spk == "narrator" else hero_voice)
                         dur_line = max(2.2, round(len(txt.split()) / 2.3, 1))
@@ -353,9 +379,6 @@ class LLMService:
                                 duration_seconds=dur_line,
                             )
                         )
-
-                    vis_cue = (sc.get("visual_cue") or sc.get("visual_prompt") or req.story_prompt)[:240]
-                    vis_prompt = (sc.get("visual_prompt") or vis_cue).strip()
                     beat_tag = sc.get("beat_tag") or cls._detect_beat_tag(vis_cue, sc.get("title", ""), " ".join(narr_parts))
                     sc_obj = Scene(
                         scene_index=idx,
@@ -506,7 +529,10 @@ class LLMService:
             "      ]\n"
             "    }\n"
             "  ]\n"
-            "}"
+            "}\n"
+            "STRICT DIALOGUE vs VISUAL ISOLATION RULES:\n"
+            "- NEVER copy visual_cue, visual_prompt, stage actions, camera notes, or lighting descriptions into dialogue_lines.\n"
+            "- ONLY characters speaking dialogue use speaker='hero' or 'companion'. Narrator lines MUST use speaker='narrator' so zero character models lip-sync narration or visual text."
         )
 
         user_prompt = (
@@ -542,39 +568,62 @@ class LLMService:
 
                 scenes: List[Scene] = []
                 for idx, sc in enumerate(raw_scenes):
+                    vis_cue = (sc.get("visual_cue") or sc.get("visual_prompt") or req.story_prompt)[:240]
+                    vis_prompt = (sc.get("visual_prompt") or vis_cue).strip()
+                    vis_combined = f"{vis_cue} {vis_prompt}".strip()
                     cam = sc.get("camera_movement", "zoom_in")
                     if cam not in valid_cams:
                         cam = "zoom_in"
-                    env = sc.get("environment", "enchanted_forest")
+                    env = sc.get("environment", "")
                     if env not in valid_envs:
-                        env = cls._infer_environment(sc.get("visual_prompt", ""), req.style_preset)
-                    tod = sc.get("time_of_day", "morning")
+                        env = cls._infer_environment(vis_combined, req.style_preset)
+                    elif env in ("sunny_park", "royal_garden", "enchanted_forest") and vis_combined:
+                        vis_env = cls._infer_environment(vis_combined, req.style_preset)
+                        if vis_env and vis_env != "sunny_park":
+                            env = vis_env
+                    tod = sc.get("time_of_day", "")
                     if tod not in ("morning", "sunset", "night"):
-                        tod = "morning"
-                    wth = sc.get("weather", "sparkles")
+                        v_low_t = vis_combined.lower()
+                        tod = "night" if any(k in v_low_t for k in ("night", "moon", "starry", "midnight")) else ("sunset" if any(k in v_low_t for k in ("sunset", "dusk", "evening")) else "morning")
+                    wth = sc.get("weather", "")
                     if wth not in valid_wth:
-                        wth = "sparkles"
-                    act = sc.get("action", "walk")
+                        wth = cls._infer_weather(env, "walk", vis_combined)
+                    v_act, v_cact, _, _ = cls._infer_scene_action_and_prop(vis_combined, default_action="walk")
+                    act = sc.get("action", "")
                     if act not in valid_actions:
-                        act = "walk"
-                    c_act = sc.get("companion_action", act)
+                        act = v_act
+                    elif act in ("walk", "talk", "idle") and v_act not in ("walk", "talk", "idle"):
+                        act = v_act
+                    c_act = sc.get("companion_action", "")
                     if c_act not in valid_actions:
-                        c_act = act
+                        c_act = v_cact if v_cact not in ("idle", "") else act
+                    elif c_act in ("walk", "talk", "idle") and v_cact not in ("walk", "talk", "idle"):
+                        c_act = v_cact
 
+                    vis_cue = (sc.get("visual_cue") or sc.get("visual_prompt") or req.story_prompt)[:240]
+                    vis_prompt = (sc.get("visual_prompt") or vis_cue).strip()
+                    vis_norm = re.sub(r"\s+", " ", f"{vis_cue} {vis_prompt}").strip().lower()
                     d_lines: List[DialogueLine] = []
                     narr_parts: List[str] = []
                     total_dur = 0.0
                     for ln in sc.get("dialogue_lines") or []:
-                        spk = ln.get("speaker", "hero")
+                        spk = (ln.get("speaker") or "hero").strip().lower()
+                        spk_name_raw = (ln.get("speaker_name") or "").strip()
+                        spk_name_low = spk_name_raw.lower()
+                        if spk_name_low.startswith(("visual", "camera", "lighting", "sfx", "sound effect")):
+                            continue
                         if spk not in ("hero", "companion", "narrator"):
                             spk = "hero"
+                        if any(k in spk_name_low for k in ("narrator", "storyteller", "voiceover")):
+                            spk = "narrator"
                         if spk == "companion" and not companion:
                             spk = "narrator"
-                        spk_name = ln.get("speaker_name") or (
+                        spk_name = spk_name_raw or (
                             comp_name if spk == "companion" else ("Narrator" if spk == "narrator" else char.name)
                         )
                         txt = (ln.get("text") or "").strip()
-                        if not txt:
+                        txt_low = re.sub(r"\s+", " ", txt).lower()
+                        if not txt or (len(txt_low) > 18 and txt_low in vis_norm):
                             continue
                         v_id = comp_voice if spk == "companion" else (narr_voice if spk == "narrator" else hero_voice)
                         dur_line = max(2.2, round(len(txt.split()) / 2.3, 1))
@@ -595,9 +644,6 @@ class LLMService:
                                 duration_seconds=dur_line,
                             )
                         )
-
-                    vis_cue = (sc.get("visual_cue") or sc.get("visual_prompt") or req.story_prompt)[:240]
-                    vis_prompt = (sc.get("visual_prompt") or vis_cue).strip()
                     beat_tag = sc.get("beat_tag") or cls._detect_beat_tag(vis_cue, sc.get("title", ""), " ".join(narr_parts))
                     sc_obj = Scene(
                         scene_index=idx,
@@ -2401,12 +2447,14 @@ class LLMService:
             return True
 
         structural_exact = {
-            "scene", "act", "shot", "part", "chapter", "episode", "visual", "visuals",
-            "audio", "sound", "sound effect", "sound effects", "sfx", "camera", "lighting", "director", "transition",
-            "cut to", "fade out", "fade in", "fade", "setting", "location", "time",
+            "scene", "act", "shot", "part", "chapter", "episode", "visual", "visuals", "visual description",
+            "audio", "sound", "sound effect", "sound effects", "sfx", "camera", "camera movement",
+            "lighting", "lighting & atmosphere", "lighting and atmosphere", "director", "transition",
+            "cut to", "fade out", "fade in", "fade", "setting", "location", "time", "background",
+            "background animation", "bg", "character consistency guide", "consistency guide",
             "theme", "title", "note", "notes", "dialogue", "script", "description",
             "environment", "narrator", "storyteller", "all characters", "everyone",
-            "the end", "end credits", "synopsis", "summary", "moral", "duration",
+            "the end", "ending", "epilogue", "end credits", "synopsis", "summary", "moral", "duration",
             "animation style", "style", "animation", "format", "music", "author",
             "writer", "producer", "cast", "characters", "final screen text", "mood",
             "weather", "next episode", "genre", "heading", "action", "props", "props list"
@@ -2417,10 +2465,11 @@ class LLMService:
         structural_prefixes = (
             "scene", "act", "shot", "part", "chapter", "episode", "visual", "visuals",
             "audio", "sound", "sound effect", "sound effects", "sfx", "camera", "lighting",
+            "background animation", "background", "character consistency", "consistency guide",
             "director", "transition", "cut to", "fade out", "fade in", "fade", "setting",
             "location", "time", "theme", "title", "note", "notes", "dialogue", "script",
             "description", "environment", "narrator", "storyteller", "all characters",
-            "everyone", "the end", "end credits", "synopsis", "summary", "moral", "duration",
+            "everyone", "the end", "ending", "epilogue", "end credits", "synopsis", "summary", "moral", "duration",
             "animation style", "style", "animation", "format", "music", "author",
             "writer", "producer", "cast", "characters", "final screen text", "mood",
             "weather", "next episode", "genre"
@@ -2636,12 +2685,19 @@ class LLMService:
         library = CharacterService.list_characters()
         raw = req.story_prompt.strip()
         raw_low = raw.lower()
+        explicit_professor_hoot = bool(re.search(r"\bprofessor\s+hoot\b", raw_low))
 
         full_cast: List[Character] = []
         cast_ids: set[str] = set()
 
         def _add_to_cast(char_obj: Optional[Character]):
-            if char_obj and char_obj.id not in cast_ids:
+            if not char_obj:
+                return
+            if char_obj.id == "char_narrator_owl" and not explicit_professor_hoot:
+                return
+            if cls.is_structural_screenplay_token(char_obj.name) and not (explicit_professor_hoot and "professor hoot" in (char_obj.name or "").lower()):
+                return
+            if char_obj.id not in cast_ids:
                 cast_ids.add(char_obj.id)
                 if not char_obj.anchor_prompt:
                     char_obj.anchor_prompt = CharacterService.build_anchor_prompt(char_obj)
@@ -2665,10 +2721,12 @@ class LLMService:
             expected_type: Optional[str] = None,
         ) -> Optional[Character]:
             needle = name_or_phrase.lower().strip()
-            if not needle:
+            if not needle or cls.is_structural_screenplay_token(needle):
                 return None
             for c in library:
                 if c.id in exclude_ids:
+                    continue
+                if c.id == "char_narrator_owl" and not explicit_professor_hoot:
                     continue
                 # Enforce biological species / character_type lock if expected
                 c_species = getattr(c, "species", "human") or "human"
@@ -2825,9 +2883,9 @@ class LLMService:
                 comp_c = _match_in_library("squirrel", cast_ids) or _match_in_library("sammy", cast_ids)
             _add_to_cast(comp_c)
 
-            # Cast all friends for multi-character staging across scenes
+            # Cast animal friends present for multi-character staging across scenes (never materialize Narrator as an Owl)
             for c in library:
-                if c.id in ("char_daisy_deer", "char_shelly_turtle", "char_narrator_owl"):
+                if c.id in ("char_daisy_deer", "char_shelly_turtle"):
                     _add_to_cast(c.model_copy(deep=True))
 
             return (benny_c, comp_c or fallback_comp, full_cast)
@@ -2837,6 +2895,7 @@ class LLMService:
             lib_summary = [
                 {"id": c.id, "name": c.name, "archetype": c.archetype, "body_type": c.body_type}
                 for c in library
+                if c.id != "char_narrator_owl" or explicit_professor_hoot
             ]
             cast_prompt = (
                 "Analyze this script/story and identify the 1 or 2 MAIN active on-screen speaking/performing characters (Hero + optional Companion; exclude Narrator).\n"
@@ -2875,6 +2934,8 @@ class LLMService:
                             if not isinstance(spec, dict) or not spec.get("name") or cls.is_structural_screenplay_token(spec.get("name")):
                                 return None
                             ex_id = spec.get("existing_id")
+                            if ex_id == "char_narrator_owl" and not explicit_professor_hoot:
+                                ex_id = None
                             if ex_id:
                                 for lib_c in library:
                                     if lib_c.id == ex_id and lib_c.id not in used_ids:
@@ -2911,9 +2972,11 @@ class LLMService:
 
         # 2) Deterministic fallback matching from speaker list or story keywords
         used: set[str] = set()
-        # First check explicit library name mentions in whole script
+        # First check explicit library name mentions in whole script (excluding char_narrator_owl unless named Professor Hoot)
         lib_mentions: List[Character] = []
         for lib_c in library:
+            if lib_c.id == "char_narrator_owl" and not explicit_professor_hoot:
+                continue
             first_w = lib_c.name.lower().split()[0]
             if re.search(rf"\b{re.escape(first_w)}\b", raw_low):
                 lib_mentions.append(lib_c.model_copy(deep=True))
@@ -3052,9 +3115,11 @@ class LLMService:
             raw_paragraphs = raw_paragraphs[1:]
 
         non_speaking_labels = (
-            "visual", "visuals", "setting", "background", "bg", "scene", "camera", "note", "notes",
-            "title", "time", "genre", "duration", "format", "audio", "sound", "sfx", "sound effect",
-            "sound effects", "stage", "mood", "the end", "final screen text", "fade out",
+            "visual", "visuals", "visual description", "setting", "background animation", "background", "bg",
+            "scene", "camera", "lighting & atmosphere", "lighting and atmosphere", "lighting",
+            "note", "notes", "title", "time", "genre", "duration", "format", "audio", "sound", "sfx",
+            "sound effect", "sound effects", "stage", "mood", "the end", "ending", "epilogue",
+            "final screen text", "fade out", "character consistency",
         )
 
         def _parse_line_speaker(text_line: str) -> Optional[tuple[str, str, str]]:
@@ -3100,13 +3165,17 @@ class LLMService:
             visual_notes: List[str] = []
             d_lines: List[DialogueLine] = []
 
+            in_visual_section = False
             for cl in c_lines:
                 cl_low = cl.lower()
-                if any(cl_low.startswith(p) for p in ("title:", "**title", "# title", "scene ", "scene:", "**scene", "### scene", "sound effect:", "sfx:", "time:", "genre:", "format:")):
+                if any(cl_low.startswith(p) for p in ("title:", "**title", "# title", "scene ", "scene:", "**scene", "### scene", "sound effect:", "sfx:", "time:", "genre:", "format:", "**ending", "ending:", "**lighting", "lighting", "**background animation", "background animation")):
+                    in_visual_section = False
                     continue
-                vis_m = re.match(r"^(?:\[)?(?:\*{0,2})(?:visual|background|bg|setting|stage)\s*:?\s*(?:\*{0,2})\s*(.+?)(?:\])?$", cl, re.IGNORECASE)
-                if vis_m:
-                    visual_notes.append(vis_m.group(1).strip())
+                vis_hdr = re.match(r"^(?:\[)?(?:\*{0,2})(?:visual|background|bg|setting|stage)\s*:?\s*(?:\*{0,2})\s*(.*?)(?:\])?$", cl, re.IGNORECASE)
+                if vis_hdr and re.match(r"^(?:\[)?(?:\*{0,2})(?:visual|background|bg|setting|stage)(?:\s*\d+)?\s*(?::|\*{2}:?)", cl, re.IGNORECASE):
+                    in_visual_section = True
+                    if vis_hdr.group(1).strip():
+                        visual_notes.append(vis_hdr.group(1).strip())
                     continue
                 # Also extract inline [Visual: ...] inside line
                 inline_vis = re.findall(r"\[(?:visual|bg|background|setting)\s*:?\s*([^\]]+)\]", cl, flags=re.IGNORECASE)
@@ -3118,6 +3187,7 @@ class LLMService:
 
                 parsed_spk = _parse_line_speaker(cl_clean)
                 if parsed_spk:
+                    in_visual_section = False
                     spk_raw, emo, spoken = parsed_spk
                     spk_low = spk_raw.lower()
                     is_non_verbal = cls._is_non_verbal_entity(spk_raw, text=spoken)
@@ -3141,11 +3211,14 @@ class LLMService:
                         role = "hero"
                         v_use = hero_v
                 else:
-                    # Pure narration / story paragraph -> preserve word-for-word as Hero or Narrator voice!
-                    spk_raw = "Storyteller" if len(c_lines) == 1 and not any(k in chunk.lower() for k in (":", '"')) else char.name
-                    role = "narrator" if spk_raw == "Storyteller" else "hero"
-                    v_use = narr_v if role == "narrator" else hero_v
-                    emo = "happy"
+                    if in_visual_section:
+                        visual_notes.append(cl_clean)
+                        continue
+                    # Unlabelled prose/narration -> route strictly to Narrator voiceover (lip_sync_target_id=None), NEVER Hero!
+                    spk_raw = "Narrator"
+                    role = "narrator"
+                    v_use = narr_v
+                    emo = "calm"
                     spoken = cl_clean
 
                 dur_l = max(2.4, round(len(spoken.split()) / 2.25, 1))
@@ -3166,23 +3239,8 @@ class LLMService:
                 )
 
             if not d_lines:
-                spoken_fb = re.sub(r"\s+", " ", chunk).strip()
-                spoken_fb = re.sub(r"^(?:#{0,4}\s*)?(?:title|scene\s*\d+|visual|sound effect|sfx)\s*[:\-—–]?\s*", "", spoken_fb, flags=re.IGNORECASE).strip()
-                if spoken_fb and len(spoken_fb) > 4:
-                    d_lines.append(
-                        DialogueLine(
-                            dialogue_id=f"dlg_{idx}_{len(d_lines)+1}",
-                            speaker="narrator",
-                            speaker_id="narrator",
-                            speaker_name="Storyteller",
-                            character_id=None,
-                            lip_sync_target_id=None,
-                            text=spoken_fb,
-                            voice_id=narr_v,
-                            emotion="curious",
-                            duration_seconds=max(2.8, round(len(spoken_fb.split()) / 2.25, 1)),
-                        )
-                    )
+                # Pure visual beat: never convert visual cues or stage descriptions into spoken Storyteller audio or character lip-sync
+                d_lines = []
 
             cue_text = " ".join(visual_notes) if visual_notes else chunk
             env = cls._infer_environment(cue_text, req.style_preset)
@@ -3491,35 +3549,50 @@ class LLMService:
     @staticmethod
     def _infer_environment(prompt: str, style_preset: str) -> str:
         """Dynamically and impartially infers 3D procedural environment from any story narrative without demo bias."""
-        p = prompt.lower()
+        p = (prompt or "").lower()
+        def has_term(pat: str) -> bool:
+            return bool(re.search(rf"\b(?:{pat})\b", p, re.IGNORECASE))
 
-        # 1. Macro Biomes: Dinosaurs, Volcano, Ocean, Desert, Arctic, Space
+        # 1. Macro Biomes: Indoor Cozy Cabin, Spring Transitions, Dinosaurs, Volcano, Ocean, Desert, Arctic, Sci-Fi Space
+        is_indoor_cozy = any(k in p for k in ["interior of", "inside the house", "cozy wooden house", "stone fireplace", "fireplace flames", "living room", "cozy cabin", "warm fireplace"])
+        is_spring_melting = (
+            "into spring" in p
+            or "snow gradually melting" in p
+            or "melting snow" in p
+            or ("spring" in p and any(k in p for k in ["flower", "bloom", "garden", "vegetable"]))
+        )
+        if is_indoor_cozy:
+            return "cozy_wooden_cabin"
+        if is_spring_melting:
+            return "flower_meadow"
         if any(k in p for k in ["volcano island", "dinosaur island", "prehistoric island", "prehistoric", "jurassic", "dinosaur"]):
             if any(k in p for k in ["volcano", "lava", "magma", "smoke", "crater", "eruption"]):
                 return "volcano_island"
             return "prehistoric_island"
         if any(k in p for k in ["volcano", "volcanic", "lava", "magma", "crater", "eruption"]):
             return "volcano_island"
-        if any(k in p for k in ["desert", "sand dune", "dunes", "pyramid", "sahara", "oasis", "camel"]):
+        if has_term(r"desert|sand\s+dune|dunes|pyramid|sahara|oasis|camel"):
             return "desert_dunes"
         if any(k in p for k in ["deep ocean", "underwater", "deep sea", "coral reef", "sea floor", "subsea", "submarine", "mermaid"]):
             return "deep_ocean"
-        if any(k in p for k in ["snow", "winter", "ice", "frozen", "blizzard", "glacier", "snowy", "frost", "cold mountain", "polar", "arctic"]):
+        if has_term(r"snow|winter|ice|frozen|blizzard|glacier|snowy|frost|cold\s+mountain|polar|arctic"):
             return "snowy_wonderland"
-        if any(k in p for k in ["space", "alien planet", "alien", "galaxy", "cosmic", "cyber", "robot", "neon", "spaceship", "futuristic", "sci-fi", "planet surface", "mars", "moon"]):
+        if has_term(r"outer\s+space|alien\s+planet|alien|galaxy|cosmic|cyber|cyberpunk|robot|neon|spaceship|space\s+ship|space\s+station|futuristic|sci-fi|planet\s+surface|mars\s+surface|lunar\s+surface"):
             return "cyber_space"
 
         # 2. Distinct Natural & Structural Environments
-        if any(k in p for k in ["mushroom", "mushrooms", "giant mushroom", "enormous mushroom", "fungus", "fungi"]):
-            return "candy_forest"
+        if "sunset" in p and any(k in p for k in ["green hill", "top of the", "horizon", "hillside"]):
+            return "sunset_hill"
+        if any(k in p for k in ["waterfall", "cascading", "waterfalls"]):
+            return "magical_waterfall"
         if any(k in p for k in ["crystal cave", "cavern", "grotto", "underground", "stalactite", "crystals"]):
             return "crystal_cave"
-        if any(k in p for k in ["at the waterfall", "beside the waterfall", "cascading waterfall", "waterfall pool", "magical waterfall"]):
-            return "magical_waterfall"
         if any(k in p for k in ["canyon", "ravine", "chasm", "cliff", "abyss", "suspension bridge", "foggy canyon"]):
             return "foggy_canyon_bridge"
         if any(k in p for k in ["floating castle", "cloud kingdom", "sky city", "floating island"]):
             return "floating_castle"
+        if any(k in p for k in ["mushroom", "mushrooms", "giant mushroom", "enormous mushroom", "fungus", "fungi"]):
+            return "candy_forest"
         if any(k in p for k in ["medieval castle", "castle", "palace", "citadel", "fortress", "throne"]) and not any(k in p for k in ["mushroom", "valley", "hills", "forest", "meadow"]):
             return "medieval_castle"
         if any(k in p for k in ["royal garden", "roses", "palace garden"]):
@@ -3596,99 +3669,108 @@ class LLMService:
 
     @staticmethod
     def _infer_scene_action_and_prop(text: str, default_action: str = "walk"):
-        """Extracts dynamic character actions, companion reactions, and physical story props from narrative text."""
-        t = text.lower()
+        """Extracts dynamic character actions, companion reactions, and physical story props from visual/narrative text."""
+        t = (text or "").lower()
         act = default_action
-        comp_act = "walk" if act == "walk" else "idle"
+        comp_act = "walk" if act == "walk" else "explore"
 
-        # Contextual Action Classification Guard:
-        # Strictly reserve 'celebrate' for narrative climaxes/triumphs, and 'jump' for explicit physical leaps
-        is_explicit_climax = any(k in t for k in [
-            "celebrate victory", "triumphant celebration", "cheering their victory",
-            "celebrating the success", "victory dance", "final victory", "saved the day"
-        ])
-        is_explicit_jump = any(k in t for k in [
-            "jumps over", "jumping over", "leaps across", "leaping across", "bouncing across"
-        ])
+        def _match_action_verb(segment: str) -> Optional[str]:
+            seg = segment.lower()
+            def seg_has(pattern_str: str) -> bool:
+                return bool(re.search(rf"\b(?:{pattern_str})\b", seg, re.IGNORECASE))
 
-        def has_word(pattern_str: str) -> bool:
-            return bool(re.search(rf"\b(?:{pattern_str})\b", t, re.IGNORECASE))
+            if any(k in seg for k in [
+                "celebrate victory", "triumphant celebration", "cheering their victory",
+                "celebrating the success", "victory dance", "final victory", "saved the day"
+            ]):
+                return "celebrate"
+            if any(k in seg for k in [
+                "jumps over", "jumping over", "leaps across", "leaping across", "bouncing across"
+            ]) or seg_has(r"jump|jumps|jumped|jumping|leap|leaps|leapt|hopping|hops"):
+                return "jump"
+            if seg_has(r"wake\s+up|wakes\s+up|woke\s+up|opens\s+eyes|opened\s+eyes|stretch|stretched|waking\s+up|morning\s+stretch"):
+                return "wake_up"
+            if seg_has(r"sleep|sleeping|slept|asleep|rest\s+in\s+bed|rested\s+in\s+bed|tuck\s+in|nap|napped|sone|slumber"):
+                return "sleep_bed"
+            if seg_has(r"push|pushes|pushed|pushing|move\s+the\s+heavy|strains|strained|brace|braced"):
+                return "push_branch"
+            if seg_has(r"crouch|crouches|crouched|crouching|squat|squatted|lowers\s+down|lowered\s+down"):
+                return "crouch"
+            if seg_has(r"inspect|inspects|inspected|inspecting|examine|examines|examined|observes|observed|studies|studied|look\s+close|looked\s+close|looks\s+close|peering|peered"):
+                return "inspect"
+            if seg_has(r"pick\s+up|picks\s+up|picked\s+up|lift\s+object|lifted\s+object|grabs\s+the|grabbed\s+the|takes\s+the|took\s+the|holds\s+the\s+key|held\s+the|picks\s+the"):
+                return "pick_up"
+            if seg_has(r"dance|dances|danced|dancing|twirl|twirled|twirls|spins\s+happily|spun\s+happily"):
+                return "dance"
+            if seg_has(r"cheer|cheers|cheered|cheering|celebrate|celebrates|celebrated|celebrating|applaud|applauds|applauded|claps|clapped|hooray|raises\s+arms|raised\s+arms"):
+                return "cheer"
+            if seg_has(r"scared|tremble|trembles|trembled|trembling|shiver|shivers|shivered|shivering|frightened|terrified|cowers|cowered"):
+                return "scared_tremble"
+            if seg_has(r"climb|climbs|climbed|climbing|scaling|scaled|scrambles\s+up|scrambled\s+up"):
+                return "climb"
+            if seg_has(r"swim|swims|swam|swimming|paddle|paddles|paddled|splash\s+in\s+the\s+water|dives|dived"):
+                return "swim_paddle"
+            if seg_has(r"eat|eats|ate|eating|nibble|nibbles|nibbled|nibbling|munch|munches|munched|tasting|feasts|feasted"):
+                return "eat_nibble"
+            if seg_has(r"run|runs|ran|running|dash|dashed|sprint|sprinted|sprints|chase|chases|chased|hurry|hurried|rush|rushed|escape|escaped|flees|fled"):
+                return "run"
+            if seg_has(r"cautious|sneak|sneaks|sneaked|snuck|creeping|crept|careful|spooky|tiptoe|tiptoed|investigate|investigated|eerie|darkness"):
+                return "cautious_approach"
+            if seg_has(r"wave|waves|waved|waving|say\s+goodbye|said\s+goodbye|greet|greets|greeted|greeting|hello"):
+                return "wave"
+            if seg_has(r"fly|flies|flew|flying|soar|soars|soared|soaring|glide|glides|glided|flutter|fluttered|flap|flaps|flapping|perch|perched"):
+                return "fly"
+            if seg_has(r"sit|sits|sat|sitting|seated|hillside|sunset\s+knoll|bench"):
+                return "sit_hillside"
+            if seg_has(r"explore|explores|explored|exploring|discovers|discovered|search|searches|searched|looking\s+around|looked\s+around|gaze|gazes|gazed|wonder|wondered"):
+                return "explore"
+            if seg_has(r"walk|walks|walked|walking|stroll|strolls|strolled|journey|marching|marched|traveling|traveled|wandering|wandered") and not seg_has(r"only\s+sleeping|deep\s+sleep"):
+                return "walk"
+            if seg_has(r"talk|talks|talked|talking|speaking|conversation|discuss|discussed|explain|explained|tells|told|replies|replied"):
+                return "talk"
+            return None
 
-        if is_explicit_climax:
-            act = "celebrate"
-            comp_act = "celebrate"
-        elif is_explicit_jump:
-            act = "jump"
-            comp_act = "jump"
-        elif has_word(r"walk|walks|walked|stroll|strolled|journey|marching|marched|traveling|traveled|wandering|wandered") and not has_word(r"only\s+sleeping|deep\s+sleep"):
-            act = "walk"
-            comp_act = "walk"
-        elif has_word(r"run|runs|ran|running|dash|dashed|sprint|sprinted|chase|chased|hurry|hurried|rush|rushed|escape|escaped|flees|fled"):
-            act = "run"
-            comp_act = "run"
-        elif has_word(r"wake\s+up|wakes\s+up|woke\s+up|opens\s+eyes|opened\s+eyes|stretch|stretched|waking\s+up|morning\s+stretch"):
-            act = "wake_up"
-            comp_act = "stretch_paws"
-        elif has_word(r"sleep|sleeping|slept|asleep|rest\s+in\s+bed|rested\s+in\s+bed|tuck\s+in|nap|napped|sone|slumber"):
-            act = "sleep_bed"
-            comp_act = "idle"
-        elif has_word(r"crouch|crouches|crouched|crouching|squat|squatted|lowers\s+down|lowered\s+down"):
-            act = "crouch"
-            comp_act = "cautious_approach"
-        elif has_word(r"inspect|inspects|inspected|inspecting|examine|examines|examined|observes|observed|studies|studied|look\s+close|looked\s+close|looks\s+close|peering|peered"):
-            act = "inspect"
-            comp_act = "inspect"
-        elif has_word(r"pick\s+up|picks\s+up|picked\s+up|lift\s+object|lifted\s+object|grabs\s+the|grabbed\s+the|takes\s+the|took\s+the|holds\s+the\s+key|held\s+the|picks\s+the"):
-            act = "pick_up"
-            comp_act = "inspect"
-        elif has_word(r"dance|dances|danced|dancing|twirl|twirled|twirls|spins\s+happily|spun\s+happily"):
-            act = "dance"
-            comp_act = "cheer"
-        elif has_word(r"cheer|cheers|cheered|cheering|celebrate|celebrates|celebrated|celebrating|applaud|applauds|applauded|claps|clapped|hooray|raises\s+arms|raised\s+arms"):
-            act = "cheer"
-            comp_act = "cheer"
-        elif has_word(r"scared|tremble|trembles|trembled|trembling|shiver|shivers|shivered|shivering|frightened|terrified|cowers|cowered"):
-            act = "scared_tremble"
-            comp_act = "cautious_approach"
-        elif has_word(r"climb|climbs|climbed|climbing|scaling|scaled|scrambles\s+up|scrambled\s+up"):
-            act = "climb"
-            comp_act = "explore"
-        elif has_word(r"swim|swims|swam|swimming|paddle|paddles|paddled|splash\s+in\s+the\s+water|dives|dived"):
-            act = "swim_paddle"
-            comp_act = "swim_paddle"
-        elif has_word(r"eat|eats|ate|eating|nibble|nibbles|nibbled|nibbling|munch|munches|munched|tasting|feasts|feasted"):
-            act = "eat_nibble"
-            comp_act = "eat_nibble"
-        elif has_word(r"run|runs|ran|running|dash|dashed|sprint|sprinted|chase|chased|hurry|hurried|rush|rushed|escape|escaped|flees|fled"):
-            act = "run"
-            comp_act = "run"
-        elif has_word(r"push|pushes|pushed|pushing|move\s+the\s+heavy|strains|strained|brace|braced"):
-            act = "push_branch"
-            comp_act = "cautious_approach"
-        elif has_word(r"cautious|sneak|sneaks|sneaked|snuck|creeping|crept|careful|spooky|tiptoe|tiptoed|investigate|investigated|eerie|darkness"):
-            act = "cautious_approach"
-            comp_act = "cautious_approach"
-        elif has_word(r"wave|waves|waved|waving|say\s+goodbye|said\s+goodbye|greet|greets|greeted|greeting|hello"):
-            act = "wave"
-            comp_act = "wave"
-        elif has_word(r"fly|flies|flew|flying|soar|soars|soared|soaring|glide|glides|glided|flutter|fluttered|perch|perched"):
-            act = "fly"
-            comp_act = "perch"
-        elif has_word(r"sit|sits|sat|sitting|seated|hillside|sunset\s+knoll|bench"):
-            act = "sit_hillside"
-            comp_act = "sit_hillside"
-        elif has_word(r"talk|talks|talked|speaking|conversation|discuss|discussed|explain|explained|tells|told|replies|replied"):
-            act = "talk"
-            comp_act = "talk"
-        elif has_word(r"explore|explores|explored|discovers|discovered|search|searched|looking\s+around|looked\s+around|gaze|gazed|wonder|wondered"):
-            act = "explore"
-            comp_act = "explore"
-        elif has_word(r"walk|walks|walked|stroll|strolled|journey|marching|marched|traveling|traveled|wandering|wandered"):
-            act = "walk"
-            comp_act = "walk"
+        # Multi-clause split prioritizing simultaneous conjunctions ("while"/"meanwhile") and verb-bearing clauses
+        sim_parts = re.split(r"\b(?:while|meanwhile)\b", t, maxsplit=1)
+        if len(sim_parts) == 2:
+            matched_primary = _match_action_verb(sim_parts[0]) or _match_action_verb(t)
+            matched_secondary = _match_action_verb(sim_parts[1])
         else:
-            act = default_action if default_action in ["talk", "idle", "walk"] else "talk"
-            comp_act = "idle"
+            clauses = [c.strip() for c in re.split(r"\b(?:and\s+at\s+the\s+same\s+time)\b|[,;]", t) if c.strip()]
+            verb_actions = [a for a in (_match_action_verb(cl) for cl in clauses) if a]
+            matched_primary = verb_actions[0] if verb_actions else _match_action_verb(t)
+            matched_secondary = verb_actions[1] if len(verb_actions) > 1 else None
+
+        if matched_primary:
+            act = matched_primary
+            default_companion_map = {
+                "celebrate": "celebrate",
+                "jump": "jump",
+                "wake_up": "stretch_paws",
+                "sleep_bed": "sleep_bed",
+                "crouch": "cautious_approach",
+                "inspect": "inspect",
+                "pick_up": "inspect",
+                "dance": "cheer",
+                "cheer": "cheer",
+                "scared_tremble": "cautious_approach",
+                "climb": "explore",
+                "swim_paddle": "swim_paddle",
+                "eat_nibble": "eat_nibble",
+                "run": "run",
+                "push_branch": "cautious_approach",
+                "cautious_approach": "cautious_approach",
+                "wave": "wave",
+                "fly": "perch",
+                "sit_hillside": "sit_hillside",
+                "talk": "talk",
+                "explore": "explore",
+                "walk": "walk",
+            }
+            comp_act = matched_secondary or default_companion_map.get(act, "explore")
+        else:
+            act = default_action if default_action in ["talk", "idle", "walk", "explore"] else "explore"
+            comp_act = matched_secondary or (act if act in ("walk", "explore") else "explore")
 
         prop = None
         if any(k in t for k in ["giant mushroom", "enormous mushroom", "mushrooms", "mushroom", "fungus", "shroom"]):
@@ -3780,14 +3862,15 @@ class LLMService:
         return props[:3]
 
     @classmethod
-    def _extract_action_phases(cls, scene_text: str, duration: float, primary_action: str) -> list:
-        """Break scene actions into ordered temporal phases with normalized progress (0.0–1.0)."""
+    def _extract_action_phases(cls, scene_text: str, duration: float, primary_action: str, visual_text: str = "") -> list:
+        """Break scene visuals and narrative into ordered sequential physical phases with normalized progress (0.0-1.0)."""
         from models.schemas import ActionPhase
-        t = scene_text.lower()
+        t = (visual_text or scene_text).lower()
+        t_all = scene_text.lower()
         phases: list = []
 
         # Lion story beat-specific phase breakdowns
-        if any(k in t for k in ["wakes up", "opens his eyes", "stretches"]) and any(k in t for k in ["leo", "lion"]):
+        if any(k in t_all for k in ["wakes up", "opens his eyes", "stretches"]) and any(k in t_all for k in ["leo", "lion"]):
             phases = [
                 ActionPhase(phase_id="sleep", actor_id="hero", action="sleep_bed", start_progress=0.0, end_progress=0.3, description="Sleeping with gentle breathing"),
                 ActionPhase(phase_id="wake", actor_id="hero", action="wake_up", start_progress=0.3, end_progress=0.5, description="Eyes open, blinking"),
@@ -3795,14 +3878,14 @@ class LLMService:
                 ActionPhase(phase_id="stand", actor_id="hero", action="stand", start_progress=0.7, end_progress=0.85, description="Standing up on paws"),
                 ActionPhase(phase_id="look", actor_id="hero", action="look_around", start_progress=0.85, end_progress=1.0, description="Looking around happily"),
             ]
-        elif any(k in t for k in ["fork in the path", "two paths", "choose a path"]):
+        elif any(k in t_all for k in ["fork in the path", "two paths", "choose a path"]):
             phases = [
                 ActionPhase(phase_id="arrive", actor_id="hero", action="walk", start_progress=0.0, end_progress=0.3, description="Walking towards the fork"),
                 ActionPhase(phase_id="stop", actor_id="hero", action="idle", start_progress=0.3, end_progress=0.5, description="Stopping and looking at both paths"),
                 ActionPhase(phase_id="perch", actor_id="companion", action="fly", start_progress=0.1, end_progress=0.4, description="Coco flying down to perch"),
                 ActionPhase(phase_id="decide", actor_id="hero", action="walk", start_progress=0.6, end_progress=1.0, description="Choosing and walking down the path"),
             ]
-        elif any(k in t for k in ["trapped", "stuck", "pushes the branch", "pushed the branch", "rescue"]):
+        elif any(k in t_all for k in ["trapped", "stuck", "pushes the branch", "pushed the branch", "rescue"]):
             phases = [
                 ActionPhase(phase_id="discover", actor_id="hero", action="walk", start_progress=0.0, end_progress=0.2, description="Discovering trapped friend"),
                 ActionPhase(phase_id="approach", actor_id="hero", action="cautious_approach", start_progress=0.2, end_progress=0.4, description="Approaching the fallen branch"),
@@ -3810,50 +3893,91 @@ class LLMService:
                 ActionPhase(phase_id="free", actor_id="companion", action="jump", start_progress=0.7, end_progress=0.85, description="Friend freed, jumping out"),
                 ActionPhase(phase_id="celebrate", actor_id="hero", action="celebrate", start_progress=0.85, end_progress=1.0, description="Celebrating together"),
             ]
-        elif any(k in t for k in ["magical waterfall", "sparkling waterfall", "rainbow"]) and "waterfall" in t:
+        elif any(k in t_all for k in ["magical waterfall", "sparkling waterfall", "rainbow"]) and "waterfall" in t_all:
             phases = [
                 ActionPhase(phase_id="arrive", actor_id="hero", action="walk", start_progress=0.0, end_progress=0.3, description="Walking towards the waterfall"),
                 ActionPhase(phase_id="gaze", actor_id="hero", action="look_around", start_progress=0.3, end_progress=0.6, description="Gazing at the magical waterfall"),
                 ActionPhase(phase_id="rainbow", actor_id="hero", action="celebrate", start_progress=0.6, end_progress=1.0, description="Rainbow appears overhead"),
             ]
-        elif any(k in t for k in ["flower meadow", "field of flowers", "butterflies"]):
+        elif any(k in t_all for k in ["flower meadow", "field of flowers", "butterflies"]):
             phases = [
                 ActionPhase(phase_id="enter", actor_id="hero", action="walk", start_progress=0.0, end_progress=0.4, description="Entering the flower meadow"),
                 ActionPhase(phase_id="explore", actor_id="hero", action="explore", start_progress=0.4, end_progress=0.7, description="Exploring among the flowers"),
                 ActionPhase(phase_id="journey", actor_id="hero", action="walk", start_progress=0.7, end_progress=1.0, description="Continuing the journey"),
             ]
-        elif any(k in t for k in ["sunset hill", "top of the hill", "watched the sunset", "learned to be brave"]):
+        elif any(k in t_all for k in ["sunset hill", "top of the hill", "watched the sunset", "learned to be brave"]):
             phases = [
                 ActionPhase(phase_id="climb", actor_id="hero", action="walk", start_progress=0.0, end_progress=0.3, description="Climbing up the hill"),
                 ActionPhase(phase_id="arrive", actor_id="hero", action="idle", start_progress=0.3, end_progress=0.5, description="Arriving at the hilltop"),
                 ActionPhase(phase_id="sunset", actor_id="hero", action="celebrate", start_progress=0.5, end_progress=1.0, description="Watching the sunset with friends"),
             ]
-        elif any(k in t for k in ["dark forest", "brave", "scary", "frightened", "courage"]):
+        elif any(k in t_all for k in ["dark forest", "brave", "scary", "frightened", "courage"]):
             phases = [
                 ActionPhase(phase_id="enter", actor_id="hero", action="cautious_approach", start_progress=0.0, end_progress=0.4, description="Entering the dark forest cautiously"),
                 ActionPhase(phase_id="brave", actor_id="hero", action="walk", start_progress=0.4, end_progress=0.7, description="Gathering courage and walking forward"),
                 ActionPhase(phase_id="through", actor_id="hero", action="explore", start_progress=0.7, end_progress=1.0, description="Making it through bravely"),
             ]
         else:
-            # Generic 3-phase breakdown for any scene
-            phases = [
-                ActionPhase(phase_id="begin", actor_id="hero", action=primary_action, start_progress=0.0, end_progress=0.35, description="Scene begins"),
-                ActionPhase(phase_id="middle", actor_id="hero", action=primary_action, start_progress=0.35, end_progress=0.7, description="Main action"),
-                ActionPhase(phase_id="end", actor_id="hero", action=primary_action, start_progress=0.7, end_progress=1.0, description="Scene concludes"),
+            # Dynamic clause-by-clause decomposition from collected visual text (zero static repetition)
+            source = (visual_text or "").strip() or scene_text.strip()
+            raw_clauses = [
+                c.strip() for c in re.split(r"\b(?:and then|then|afterwards|next|finally|suddenly|while|meanwhile)\b|[,;.]", source, flags=re.IGNORECASE)
+                if len(c.strip().split()) >= 2
             ]
+            parsed_steps: list[tuple[str, str, str]] = []
+            for idx_c, clause in enumerate(raw_clauses[:5]):
+                c_act, c_comp, _, _ = cls._infer_scene_action_and_prop(clause, default_action=primary_action or "explore")
+                parsed_steps.append((c_act, c_comp, clause[:90]))
+
+            if len(parsed_steps) >= 2:
+                n = len(parsed_steps)
+                for idx_s, (h_a, c_a, desc) in enumerate(parsed_steps):
+                    sp = round(idx_s / n, 3)
+                    ep = round((idx_s + 1) / n, 3)
+                    phases.append(ActionPhase(
+                        phase_id=f"visual_phase_{idx_s + 1}",
+                        actor_id="hero",
+                        action=h_a,
+                        start_progress=sp,
+                        end_progress=ep,
+                        description=desc,
+                    ))
+                    if c_a and c_a != h_a and c_a not in ("idle", ""):
+                        phases.append(ActionPhase(
+                            phase_id=f"companion_phase_{idx_s + 1}",
+                            actor_id="companion",
+                            action=c_a,
+                            start_progress=sp,
+                            end_progress=ep,
+                            description=f"Companion {c_a} reaction",
+                        ))
+            else:
+                lead_in = "walk" if primary_action in ("run", "explore", "celebrate", "inspect") else primary_action
+                settle = "explore" if primary_action == "walk" else primary_action
+                phases = [
+                    ActionPhase(phase_id="begin", actor_id="hero", action=lead_in, start_progress=0.0, end_progress=0.35, description="Approaching visual action"),
+                    ActionPhase(phase_id="middle", actor_id="hero", action=primary_action, start_progress=0.35, end_progress=0.75, description="Performing primary visual action"),
+                    ActionPhase(phase_id="end", actor_id="hero", action=settle, start_progress=0.75, end_progress=1.0, description="Visual follow-through"),
+                ]
 
         return phases
 
     @staticmethod
     def _infer_weather(env: str, action: str, full_ctx: str = "") -> str:
         ctx = full_ctx.lower()
+        if any(k in ctx for k in ["rain", "rainy", "raining", "storm", "downpour", "thunderstorm"]):
+            return "rain"
+        if any(k in ctx for k in ["snow", "snowing", "snowfall", "blizzard", "frost"]):
+            return "snow"
         if "butterfl" in ctx:
             return "butterflies"
+        if "firefl" in ctx:
+            return "fireflies"
         if "lantern" in ctx or env in ("lantern_festival", "castle_balcony") or action in ("balcony_gaze", "hold_lantern"):
             return "lanterns"
-        if action == "celebrate":
+        if action in ("celebrate", "cheer"):
             return "confetti"
-        if env == "underwater_kingdom":
+        if env in ("underwater_kingdom", "deep_ocean") or "bubble" in ctx:
             return "bubbles"
         if env == "snowy_wonderland":
             return "snow"
@@ -3863,7 +3987,7 @@ class LLMService:
             return "butterflies"
         if env == "sunset_hill":
             return "clear"
-        return "clear"
+        return "sparkles" if "sparkl" in ctx or "glow" in ctx or "magic" in ctx else "clear"
 
     @classmethod
     def _resolve_voices(cls, req: ScriptRequest, char: Character, companion: Character | None, is_urdu: bool):
@@ -4012,9 +4136,11 @@ class LLMService:
         cam_cycle = ["zoom_in", "push_in", "pan_right", "pan_left", "zoom_in", "zoom_out"]
 
         non_dialogue_labels = (
-            "visual", "visuals", "setting", "background", "bg", "scene", "camera", "note", "notes",
-            "title", "time", "genre", "duration", "format", "audio", "sound", "sfx", "sound effect",
-            "sound effects", "stage", "mood", "the end", "final screen text", "fade out",
+            "visual", "visuals", "visual description", "setting", "background animation", "background", "bg",
+            "scene", "camera", "lighting & atmosphere", "lighting and atmosphere", "lighting",
+            "note", "notes", "title", "time", "genre", "duration", "format", "audio", "sound", "sfx",
+            "sound effect", "sound effects", "stage", "mood", "the end", "ending", "epilogue",
+            "final screen text", "fade out", "character consistency",
         )
 
         def _parse_dialogue_line(line_s: str):
@@ -4070,27 +4196,50 @@ class LLMService:
             time_m = re.search(r"\*{0,2}Time:\*{0,2}\s*([^\n]+)", sc_body, re.IGNORECASE)
             time_str = time_m.group(1).lower() if time_m else ""
 
-            # Split scene body into Visual-Synchronized Beats so every **Visual:** change renders its own 3D stage prop & action!
+            # Split scene body into Visual-Synchronized Beats collecting multi-paragraph **Visual:** sections!
             beats_raw: List[Dict[str, Any]] = []
-            cur_visual = sc_title
+            cur_visual_parts: List[str] = []
             cur_lines: List[str] = []
+            in_visual_blk = False
+            in_meta_blk = False
             for raw_line in _normalize_screenplay_lines(sc_body.splitlines()):
                 ls = raw_line.strip()
                 if not ls:
                     continue
-                vis_m = re.match(r"^\*{0,2}Visual:?\*{0,2}:?\s*(.+)$", ls, re.IGNORECASE)
-                if vis_m:
-                    if cur_lines or (cur_visual != sc_title):
-                        beats_raw.append({"visual": cur_visual, "lines": cur_lines})
+                vis_hdr = re.match(r"^\*{0,2}Visual(?:\s*\d+)?(?:\*{0,2})\s*:?\s*(?:\*{0,2})\s*(.*)$", ls, re.IGNORECASE)
+                if vis_hdr and re.match(r"^\*{0,2}Visual(?:\s*\d+)?\s*(?::|\*{2}:?)", ls, re.IGNORECASE):
+                    if cur_lines or cur_visual_parts:
+                        beats_raw.append({"visual": " ".join(cur_visual_parts).strip() or sc_title, "lines": cur_lines})
+                        cur_visual_parts = []
                         cur_lines = []
-                    cur_visual = vis_m.group(1).strip()
+                    in_visual_blk = True
+                    in_meta_blk = False
+                    if vis_hdr.group(1).strip():
+                        cur_visual_parts.append(vis_hdr.group(1).strip())
                     continue
                 low_s = ls.lower()
-                if any(low_s.startswith(p) for p in ["**time", "time:", "**genre", "**final", "**the end", "**fade out", "fade out", "the end"]):
+                if any(re.match(rf"^\*{{0,2}}{re.escape(p)}\b[^:\n]*:", low_s) for p in ("time", "genre", "final", "the end", "fade out", "ending", "lighting", "background animation", "camera")):
+                    in_visual_blk = False
+                    in_meta_blk = True
+                    if low_s.startswith(("**lighting", "lighting", "**background", "background")):
+                        cleaned_meta = re.sub(r"^\*{0,2}[^:]+:\*{0,2}\s*", "", ls).strip()
+                        if cleaned_meta:
+                            cur_visual_parts.append(cleaned_meta)
                     continue
-                cur_lines.append(ls)
-            if cur_lines or not beats_raw or (cur_visual != sc_title and (not beats_raw or beats_raw[-1]["visual"] != cur_visual)):
-                beats_raw.append({"visual": cur_visual, "lines": cur_lines})
+                if _parse_dialogue_line(ls):
+                    in_visual_blk = False
+                    in_meta_blk = False
+                    cur_lines.append(ls)
+                    continue
+                if in_visual_blk:
+                    cur_visual_parts.append(ls)
+                elif not in_meta_blk and not ls.startswith('"'):
+                    # Stage action / visual transition between spoken lines stays visual (never character lip-sync!)
+                    cur_visual_parts.append(ls)
+                else:
+                    cur_lines.append(ls)
+            if cur_lines or cur_visual_parts or not beats_raw:
+                beats_raw.append({"visual": " ".join(cur_visual_parts).strip() or sc_title, "lines": cur_lines})
 
             # Split into visual-synchronized beats so every **Visual:** cue creates its exact 3D environment & choreography
             scene_default_env = cls._infer_environment(f"{sc_title} {sc_body[:250]}", req.style_preset)
@@ -4157,9 +4306,15 @@ class LLMService:
             }
             for bi, b_obj in enumerate(beats_raw):
                 visual_cue = b_obj["visual"] or sc_title
-                full_ctx = f"{sc_title} {time_str} {visual_cue}"
-                act, comp_act, override_env, scene_prop = cls._infer_scene_action_and_prop(full_ctx, "walk")
-                env = override_env or scene_default_env
+                full_ctx = f"{visual_cue} {time_str} {sc_title}"
+                act, comp_act, override_env, scene_prop = cls._infer_scene_action_and_prop(visual_cue, "walk")
+                if act == "walk" and time_str:
+                    act_fb, comp_fb, env_fb, prop_fb = cls._infer_scene_action_and_prop(full_ctx, "walk")
+                    if act_fb != "walk":
+                        act, comp_act = act_fb, comp_fb
+                    scene_prop = scene_prop or prop_fb
+                    override_env = override_env or env_fb
+                env = override_env if (override_env and override_env != "sunny_park") else scene_default_env
                 beat_tag = cls._detect_beat_tag(visual_cue, sc_title, " ".join(b_obj["lines"]))
 
                 if any(k in time_str or k in full_ctx.lower() for k in ["night", "midnight", "stars", "lantern", "moon", "bed", "sleep", "royal garden" if "scene 5" in sc_title.lower() or "happy ending" in sc_title.lower() else "___"]):
@@ -4299,30 +4454,8 @@ class LLMService:
                         duration_seconds=dur_l,
                     ))
 
-                is_pure_visual_beat = False
-                if not d_lines:
-                    # Clean visual cue of any leading scene title so sc_title is never spoken aloud!
-                    clean_cue = re.sub(rf"^\s*{re.escape(sc_title)}\s*[:\.\-—–]?\s*", "", visual_cue, flags=re.IGNORECASE).strip()
-                    if clean_cue and len(clean_cue) > 12 and (bi == 0 or len(scenes) == 0):
-                        fallback_txt = clean_cue[:110]
-                        if is_urdu:
-                            fallback_txt = await cls._translate_to_urdu(fallback_txt)
-                        d_lines.append(DialogueLine(
-                            dialogue_id=f"dlg_{bi}_{len(d_lines)+1}",
-                            speaker="narrator",
-                            speaker_id="narrator",
-                            speaker_name="Storyteller",
-                            character_id=None,
-                            lip_sync_target_id=None,
-                            text=fallback_txt,
-                            voice_id=narr_v,
-                            emotion="curious",
-                            duration_seconds=max(3.2, round(len(fallback_txt.split()) / 2.2, 1)),
-                        ))
-                    else:
-                        is_pure_visual_beat = True
-
-                total_dur = 3.2 if is_pure_visual_beat else sum(dl.duration_seconds for dl in d_lines)
+                is_pure_visual_beat = not bool(d_lines)
+                total_dur = 3.8 if is_pure_visual_beat else sum(dl.duration_seconds for dl in d_lines)
 
                 # Determine scene hero & companion from dialogue speakers and visual notes
                 scene_speakers = [
@@ -4962,16 +5095,37 @@ class LLMService:
 
         scene_summaries = []
         for idx, (title, body) in enumerate(raw_scene_blocks):
+            vis_lines = []
+            in_v = False
+            for bl in body.splitlines():
+                bs = bl.strip()
+                if not bs:
+                    continue
+                vm = re.match(r"^\*{0,2}Visual(?:\s*\d+)?\*{0,2}\s*:\s*\*{0,2}\s*(.*)", bs, re.IGNORECASE)
+                if vm:
+                    in_v = True
+                    if vm.group(1).strip():
+                        vis_lines.append(vm.group(1).strip())
+                    continue
+                if re.match(r"^(?:\*{1,2}|#{1,4})?\s*(?:Narrator|Lighting|Background|Ending|Camera|Time|[A-Za-z][A-Za-z0-9\s\.\-]{1,22}\s*:\s*)", bs, re.IGNORECASE) and (":" in bs):
+                    in_v = False
+                    continue
+                if in_v:
+                    vis_lines.append(bs)
+            if not vis_lines:
+                vis_lines = re.findall(r"\[Visual:\s*([^\]]+)\]", body, re.IGNORECASE)
             scene_summaries.append({
                 "scene_index": idx,
                 "title": title,
-                "text": body[:400],
+                "visual": " ".join(vis_lines)[:1800],
+                "text": body[:1200],
             })
 
         char_names = [c.name for c in story_characters]
         prompt = (
             "You are a professional Disney/Pixar 3D Animation Director.\n"
             f"The screenplay features the following cast: {', '.join(char_names)}.\n"
+            "CRITICAL RULE: Prioritize each scene's collected 'visual' field strictly FIRST (above spoken dialogue or generic story theme) when determining environment, action, companion_action, scene_prop, target_objects, time_of_day, and weather — never fall back to static defaults when actions or scenery are described in the visual.\n"
             "For each scene block, determine the optimal 3D animation staging parameters:\n"
             "- environment: Choose one of ('peaceful_village', 'ancient_forest', 'foggy_canyon_bridge', 'floating_castle', "
             "'crystal_cave', 'mountain_vista', 'royal_garden', 'enchanted_forest', 'temple_bridge', 'castle_balcony', "
@@ -5068,20 +5222,31 @@ class LLMService:
         speaker_names: List[str] = []
 
         ignore_labels = {
-            "visual", "visuals", "narrator", "storyteller", "title", "theme",
+            "visual", "visuals", "narrator", "storyteller", "voiceover", "voice-over", "title", "theme",
             "summary", "scene", "setting", "location", "all characters", "all",
             "everyone", "camera", "lighting", "director", "music", "audio", "sfx",
             "weather", "clouds", "sun", "sunset", "horizon", "atmosphere"
         }
 
-        # Scan for explicit dialogue speaker headings (e.g. **Benny:** or Benny:)
-        for line in raw.splitlines():
-            m = re.match(r"^(?:\*{1,2})?([A-Za-z\u0600-\u06FF][A-Za-z0-9\u0600-\u06FF\s\.\-]{1,24}?)(?::\*{1,2}|\*{1,2}:?|:)\s*", line.strip())
+        # Scan ONLY scene body blocks (skip Character Consistency Guide preamble) for explicit speaker dialogue headings
+        scene_portion_start = re.search(r"(?:^|\n)\s*(?:#{1,4}\s*)?Scene\s*\d+", raw, re.IGNORECASE)
+        speaker_scan_text = raw[scene_portion_start.start():] if scene_portion_start else raw
+        for line in speaker_scan_text.splitlines():
+            m = re.match(r"^(?:\*{1,2})?([A-Za-z\u0600-\u06FF][A-Za-z0-9\u0600-\u06FF\s\.\-&]{1,28}?)(?::\*{1,2}|\*{1,2}:?|:)\s*", line.strip())
             if m:
                 cand = re.sub(r"^\*+|\*+$", "", m.group(1)).strip()
                 if cand and not cls.is_structural_screenplay_token(cand):
                     if cand not in speaker_names:
                         speaker_names.append(cand)
+
+        # Register "Character Consistency Guide" aliases (e.g. "**Benny – The Rabbit**", "**Sammy – The Squirrel**")
+        consistency_aliases: Dict[str, str] = {}
+        for cm in re.finditer(r"^\*{1,2}([A-Za-z]+)\s*[–\-—:]+\s*(?:The\s+)?([A-Za-z]+)\*{1,2}", raw, re.IGNORECASE | re.MULTILINE):
+            cname_cand, cspec_cand = cm.group(1).strip(), cm.group(2).strip().lower()
+            if cname_cand and cspec_cand and not cls.is_structural_screenplay_token(cname_cand):
+                consistency_aliases[cspec_cand] = cname_cand
+                if cname_cand not in speaker_names:
+                    speaker_names.insert(0, cname_cand)
 
         # AI-directed character cast discovery when Gemini key is available
         discovered_traits: Dict[str, Dict[str, Any]] = {}
@@ -5133,6 +5298,10 @@ class LLMService:
                     story_characters.append(c_item)
                 cast_map[c_item.name.lower().strip()] = c_item
                 cast_map[c_item.id.lower().strip()] = c_item
+                if getattr(c_item, "species", None):
+                    cast_map[c_item.species.lower().strip()] = c_item
+                if getattr(c_item, "body_type", None):
+                    cast_map[c_item.body_type.lower().strip()] = c_item
                 first_w = c_item.name.lower().strip().split()[0]
                 if first_w:
                     cast_map[first_w] = c_item
@@ -5142,11 +5311,17 @@ class LLMService:
                 if s_low in cast_map:
                     continue
                 assigned_match = None
-                for ac in story_characters:
-                    ac_low = ac.name.lower().strip()
-                    if s_low in ac_low or ac_low in s_low:
-                        assigned_match = ac
-                        break
+                canon_for_alias = consistency_aliases.get(s_low, "").lower().strip()
+                if canon_for_alias and canon_for_alias in cast_map:
+                    assigned_match = cast_map[canon_for_alias]
+                if not assigned_match:
+                    for ac in story_characters:
+                        ac_low = ac.name.lower().strip()
+                        ac_spec = (getattr(ac, "species", "") or "").lower().strip()
+                        ac_body = (getattr(ac, "body_type", "") or "").lower().strip()
+                        if s_low in ac_low or ac_low in s_low or (ac_spec and (s_low == ac_spec or ac_spec in s_low)) or (ac_body and (s_low == ac_body or ac_body in s_low)):
+                            assigned_match = ac
+                            break
                 if not assigned_match:
                     assigned_match = story_characters[idx % len(story_characters)]
                 cast_map[s_low] = assigned_match
@@ -5193,9 +5368,12 @@ class LLMService:
                             matched = c.model_copy(deep=True)
                             break
 
-                # 2) Library lookup matching character name
+                # 2) Library lookup matching character name (exclude char_narrator_owl unless Professor Hoot is explicitly scripted)
+                explicit_hoot = bool(re.search(r"\bprofessor\s+hoot\b", raw_low))
                 if not matched:
                     for c in library:
+                        if c.id == "char_narrator_owl" and not explicit_hoot:
+                            continue
                         if det_type == "animal" and getattr(c, "character_type", "human") == "human":
                             continue
                         if det_type == "human" and getattr(c, "character_type", "human") == "animal":
@@ -5295,31 +5473,36 @@ class LLMService:
         for s_idx, (sc_title, sc_body) in enumerate(raw_scene_blocks):
             lines = [l.strip() for l in sc_body.splitlines() if l.strip()]
 
-            # Extract Visual Description
-            visual_text = ""
-            for l in lines:
-                vm = re.match(r"^\*{0,2}Visual(?:\s*\d+)?\*{0,2}\s*:\s*(.*)", l, re.IGNORECASE)
-                if vm:
-                    visual_text = vm.group(1).strip()
-                    break
-            if not visual_text and len(lines) > 1:
-                visual_text = lines[1] if not lines[1].startswith("**") else lines[0]
-            if not visual_text:
-                visual_text = f"Beautiful 3D animated scene depicting {sc_title}"
-
-            # Extract Narration & Dialogue
+            # Stateful Multi-Paragraph Section Machine:
+            # Collect ALL paragraphs under **Visual:** without EVER leaking visual/metadata paragraphs into character dialogue/lip-sync!
+            visual_parts: List[str] = []
+            meta_visual_hints: List[str] = []
             narration_parts: List[str] = []
             dialogues: List[DialogueLine] = []
             scene_active_chars: set[str] = set()
-            active_speaker = "hero"
+            active_speaker = "narrator"
+
+            section = None  # "visual" | "meta" | "dialogue"
+            speaker_hdr_re = re.compile(r"^(?:\*{1,2})?([A-Za-z\u0600-\u06FF][A-Za-z0-9\u0600-\u06FF\s\.\-&]{1,28}?)(?::\*{1,2}|\*{1,2}:?|:)\s*[\"']?(.*?)[\"']?$")
 
             for l in lines:
-                nm = re.match(r"^\*{0,2}Narrator\*{0,2}\s*:\s*[\"']?(.*?)[\"']?$", l, re.IGNORECASE)
+                # 1. Explicit Visual: header (standalone "**Visual:**" or single-line "Visual: ...")
+                vm = re.match(r"^\*{0,2}Visual(?:\s*\d+)?\*{0,2}\s*:\s*\*{0,2}\s*(.*)$", l, re.IGNORECASE)
+                if vm:
+                    section = "visual"
+                    rem = vm.group(1).strip()
+                    if rem:
+                        visual_parts.append(rem)
+                    continue
+
+                # 2. Narrator / Storyteller explicit voiceover header
+                nm = re.match(r"^\*{0,2}(?:Narrator|Storyteller|Voiceover)\*{0,2}\s*:\s*\*{0,2}\s*[\"']?(.*?)[\"']?$", l, re.IGNORECASE)
                 if nm:
-                    narr_text = nm.group(1).strip().strip('"\'')
+                    section = "dialogue"
+                    narr_text = nm.group(1).strip().strip('"\'*')
                     if narr_text:
                         narration_parts.append(narr_text)
-                        d_line = DialogueLine(
+                        dialogues.append(DialogueLine(
                             dialogue_id=f"dlg_{s_idx}_{len(dialogues)+1}",
                             speaker="narrator",
                             speaker_id="narrator",
@@ -5330,28 +5513,46 @@ class LLMService:
                             voice_id=voice_allocations.get("narrator", {}).get("voice_id", "en-US-JennyNeural" if not is_urdu else "ur-PK-UzmaNeural"),
                             emotion="calm",
                             duration_seconds=max(2.8, round(len(narr_text.split()) / 2.3, 1))
-                        )
-                        dialogues.append(d_line)
+                        ))
                     continue
 
-                dm = re.match(r"^(?:\*{1,2})?([A-Za-z\u0600-\u06FF][A-Za-z0-9\u0600-\u06FF\s\.\-]{1,24}?)(?::\*{1,2}|\*{1,2}:?|:)\s*[\"']?(.*?)[\"']?$", l)
+                # 3. Structural / Metadata headers (Lighting & Atmosphere, Background Animation, Ending, Camera, etc.)
+                dm = speaker_hdr_re.match(l)
                 if dm:
                     spk_raw = re.sub(r"^\*+|\*+$", "", dm.group(1)).strip()
                     spk_low = spk_raw.lower()
-                    dlg_text = dm.group(2).strip().strip('"\'')
+                    dlg_text = dm.group(2).strip().strip('"\'*')
 
-                    # 1. Structural Screenplay Tokens (e.g. "Scene 1", "Visual:", "Audio:", "Setting:", "Camera:")
-                    if cls.is_structural_screenplay_token(spk_raw):
-                        if dlg_text and not any(spk_low.startswith(p) for p in ("visual", "camera", "audio", "sound", "sfx", "lighting", "director")):
-                            narration_parts.append(dlg_text)
+                    if spk_low in ("all characters", "everyone") and dlg_text:
+                        section = "dialogue"
+                        dialogues.append(DialogueLine(
+                            dialogue_id=f"dlg_{s_idx}_{len(dialogues)+1}",
+                            speaker="narrator",
+                            speaker_id="all_characters",
+                            speaker_name="All Characters",
+                            character_id=None,
+                            lip_sync_target_id=None,
+                            text=dlg_text,
+                            voice_id=voice_allocations.get("narrator", {}).get("voice_id", "en-US-JennyNeural" if not is_urdu else "ur-PK-UzmaNeural"),
+                            emotion="happy",
+                            duration_seconds=max(2.8, round(len(dlg_text.split()) / 2.3, 1))
+                        ))
                         continue
 
+                    if cls.is_structural_screenplay_token(spk_raw):
+                        section = "meta"
+                        if dlg_text and any(k in spk_low for k in ("lighting", "background", "atmosphere", "mood", "weather", "environment", "setting")):
+                            meta_visual_hints.append(dlg_text)
+                        continue
+
+                    # Authentic character dialogue line!
+                    section = "dialogue"
                     if dlg_text:
                         is_non_verbal = cls._is_non_verbal_entity(spk_raw, text=dlg_text)
                         if is_non_verbal:
                             clean_dlg = dlg_text.strip("()* \t")
                             desc_text = f"{spk_raw} {clean_dlg}" if not clean_dlg.lower().startswith(spk_low) else clean_dlg
-                            d_line = DialogueLine(
+                            dialogues.append(DialogueLine(
                                 dialogue_id=f"dlg_{s_idx}_{len(dialogues)+1}",
                                 speaker="narrator",
                                 speaker_id="narrator",
@@ -5362,41 +5563,45 @@ class LLMService:
                                 voice_id=voice_allocations.get("narrator", {}).get("voice_id", "en-US-JennyNeural" if not is_urdu else "ur-PK-UzmaNeural"),
                                 emotion="calm",
                                 duration_seconds=max(2.8, round(len(desc_text.split()) / 2.3, 1))
-                            )
-                            dialogues.append(d_line)
+                            ))
                             continue
 
-                        matched_char = cast_map.get(spk_low)
+                        canon_alias = consistency_aliases.get(spk_low, "").lower().strip()
+                        matched_char = cast_map.get(spk_low) or (cast_map.get(canon_alias) if canon_alias else None)
                         if not matched_char:
-                            # Fuzzy lookup in cast_map
                             for k, v in cast_map.items():
                                 if k in spk_low or spk_low in k:
                                     matched_char = v
                                     break
                         if not matched_char:
-                            # Search in story_characters
                             for c in story_characters:
                                 c_low = c.name.lower()
-                                if c_low in spk_low or spk_low in c_low or (c.archetype and c.archetype.lower() in spk_low):
+                                c_spec = (getattr(c, "species", "") or "").lower()
+                                c_body = (getattr(c, "body_type", "") or "").lower()
+                                if (
+                                    c_low in spk_low
+                                    or spk_low in c_low
+                                    or (c.archetype and c.archetype.lower() in spk_low)
+                                    or (c_spec and (spk_low == c_spec or c_spec in spk_low))
+                                    or (c_body and (spk_low == c_body or c_body in spk_low))
+                                ):
                                     matched_char = c
                                     break
-                        if not matched_char:
-                            # Dynamically synthesize cast member only if authentic persona and not a structural token
-                            if not cls.is_structural_screenplay_token(spk_raw):
-                                matched_char = cls._synthesize_character_for_name(
-                                    spk_raw,
-                                    raw,
-                                    is_companion=True,
-                                    is_urdu=language.startswith("ur"),
-                                    preset_traits=discovered_traits.get(spk_low)
-                                )
-                                cast_map[spk_low] = matched_char
-                                story_characters.append(matched_char)
+                        if not matched_char and not cls.is_structural_screenplay_token(spk_raw):
+                            matched_char = cls._synthesize_character_for_name(
+                                spk_raw,
+                                raw,
+                                is_companion=True,
+                                is_urdu=language.startswith("ur"),
+                                preset_traits=discovered_traits.get(spk_low)
+                            )
+                            cast_map[spk_low] = matched_char
+                            story_characters.append(matched_char)
 
                         if matched_char:
                             scene_active_chars.add(matched_char.id)
                             v_info = voice_allocations.get(matched_char.id, {"voice_id": matched_char.voice_id or "en-US-GuyNeural"})
-                            d_line = DialogueLine(
+                            dialogues.append(DialogueLine(
                                 dialogue_id=f"dlg_{s_idx}_{len(dialogues)+1}",
                                 speaker="hero" if matched_char == story_characters[0] else "companion",
                                 speaker_id=matched_char.id,
@@ -5407,35 +5612,61 @@ class LLMService:
                                 voice_id=v_info["voice_id"],
                                 emotion=matched_char.expression or "happy",
                                 duration_seconds=max(2.8, round(len(dlg_text.split()) / 2.3, 1))
-                            )
-                            dialogues.append(d_line)
+                            ))
                             active_speaker = matched_char.id
+                    continue
+
+                # 4. Unlabelled paragraph inside Visual / Stage action (NEVER emit as character dialogue!)
+                if l.startswith("#"):
+                    continue
+                if section in ("visual", "dialogue", None):
+                    visual_parts.append(l)
+
+            inline_visuals = re.findall(r"\[Visual:\s*([^\]]+)\]", sc_body, re.IGNORECASE)
+            for iv in inline_visuals:
+                if iv.strip() and iv.strip() not in visual_parts:
+                    visual_parts.append(iv.strip())
+
+            has_explicit_visual = bool(visual_parts)
+            combined_vis_parts = visual_parts + [h for h in meta_visual_hints if h not in visual_parts]
+            visual_text = " ".join(combined_vis_parts).strip()
+            if not visual_text and len(lines) > 1:
+                visual_text = lines[1] if not lines[1].startswith("**") else lines[0]
+            if not visual_text:
+                visual_text = f"Beautiful 3D animated scene depicting {sc_title}"
 
             narration = " ".join(narration_parts).strip()
-            if not narration and not dialogues:
-                narration = f"In this scene, the characters explore and take action."
-                d_line = DialogueLine(
-                    dialogue_id=f"dlg_{s_idx}_1",
-                    speaker="narrator",
-                    speaker_id="narrator",
-                    speaker_name="Narrator",
-                    character_id=None,
-                    lip_sync_target_id=None,
-                    text=narration,
-                    voice_id=voice_allocations.get("narrator", {}).get("voice_id", "en-US-JennyNeural" if not is_urdu else "ur-PK-UzmaNeural"),
-                    emotion="calm",
-                    duration_seconds=max(2.8, round(len(narration.split()) / 2.3, 1))
-                )
-                dialogues.append(d_line)
-                narration = f"In this scene, the characters explore and take action."
+            # Pure visual beats without spoken lines stay silent (dialogue_lines=[], narration_text="")
+            # so visual descriptions never turn into synthetic speech or character lip-sync.
 
-            # Infer environment, weather, props, and beat tag
+            # Infer environment, weather, props, and beat tag — STRICT VISUAL-FIRST PRECEDENCE
+            non_dialogue_context = f"{sc_title} {narration}".strip()
             full_scene_text = f"{sc_title} {visual_text} {narration} {' '.join(d.text for d in dialogues)}"
-            env = cls._infer_environment(full_scene_text, style_preset)
-            act, comp_act, env_inf, prop = cls._infer_scene_action_and_prop(full_scene_text)
+
+            env_source = visual_text if has_explicit_visual else non_dialogue_context
+            env = cls._infer_environment(env_source, style_preset)
+            if env == "sunny_park" or (env in ("enchanted_forest", "medieval_castle", "cyber_space") and env == cls._infer_environment("", style_preset)):
+                fallback_env = cls._infer_environment(non_dialogue_context, style_preset)
+                if fallback_env and fallback_env != "sunny_park":
+                    env = fallback_env
+
+            act, comp_act, env_inf, prop = cls._infer_scene_action_and_prop(env_source, default_action="explore")
+            if act in ("explore", "idle") and narration:
+                act_fb, comp_fb, env_fb, prop_fb = cls._infer_scene_action_and_prop(non_dialogue_context, default_action="walk")
+                if act_fb not in ("explore", "idle", "talk"):
+                    act = act_fb
+                if not prop and prop_fb:
+                    prop = prop_fb
+                if env == "sunny_park" and env_fb and env_fb != "sunny_park":
+                    env = env_fb
+                if comp_act in ("explore", "idle") and comp_fb:
+                    comp_act = comp_fb
             if env_inf and env_inf != "sunny_park":
                 env = env_inf
-            weather = cls._infer_weather(env, act, full_scene_text)
+            if not prop:
+                _, _, _, prop_fb2 = cls._infer_scene_action_and_prop(full_scene_text, default_action="walk")
+                prop = prop_fb2
+            weather = cls._infer_weather(env, act, f"{visual_text} {non_dialogue_context}")
             beat_tag = cls._detect_beat_tag(visual_text, sc_title, " ".join(d.text for d in dialogues))
 
             # Apply intelligent directives from AI Director if available
@@ -5453,9 +5684,9 @@ class LLMService:
             if ai_dir.get("visual_cue"):
                 visual_text = ai_dir["visual_cue"]
 
-            # Extract temporal action phases for multi-phase animation
+            # Extract temporal action phases for multi-phase animation directly from collected visuals
             scene_duration = max(4.0, round(sum(d.duration_seconds for d in dialogues) + (1.2 if dialogues else (len(narration.split()) / 2.3)), 1))
-            action_phases = cls._extract_action_phases(full_scene_text, scene_duration, act)
+            action_phases = cls._extract_action_phases(full_scene_text, scene_duration, act, visual_text=visual_text)
 
             # Contextual Scene Cast Resolution:
             # 1. Dialogue debate speakers are already in `scene_active_chars`.
@@ -5504,7 +5735,7 @@ class LLMService:
             actor2_species = (getattr(actor2, "species", "") or "").lower() if actor2 else ""
             actor2_is_winged = bool(actor2 and (actor2_species in WINGED_SPECIES or actor2.id in ("char_sky_pterodactyl", "char_coco_bird")))
 
-            has_fly_cue = any(k in full_scene_text.lower() for k in ["fly", "flying", "soar", "soaring", "glide", "wings", "flutter", "sky flies"])
+            has_fly_cue = any(k in full_scene_text.lower() for k in ["fly", "flies", "flying", "soar", "soars", "soaring", "glide", "glides", "flap", "flaps", "flapping", "wings", "flutter", "sky flies"])
 
             if not actor1_is_winged and act == "fly":
                 act = "run" if "run" in full_scene_text.lower() else "walk" if any(w in full_scene_text.lower() for w in ["walk", "lead", "leads", "trail", "path", "cross"]) else "explore"
@@ -5595,10 +5826,21 @@ class LLMService:
                 final_vis_prompt = f"{visual_text}, 3D Disney Pixar movie aesthetic"
             else:
                 final_vis_prompt = f"{visual_text}, 3D Disney Pixar movie aesthetic, highly detailed {env.replace('_', ' ')}"
-            final_tod = ai_dir.get("time_of_day") or ("morning" if s_idx < 3 else "sunset" if s_idx >= len(raw_scene_blocks) - 2 else "night")
+            tod_src = f"{visual_text} {sc_title} {narration}".lower()
+            inferred_tod = (
+                "night" if any(k in tod_src for k in ("night", "midnight", "moonlight", "starry", "stars", "lantern"))
+                else "sunset" if any(k in tod_src for k in ("sunset", "dusk", "golden hour", "twilight", "evening"))
+                else "morning" if any(k in tod_src for k in ("morning", "sunrise", "dawn", "daylight"))
+                else ("morning" if s_idx < 3 else "sunset" if s_idx >= len(raw_scene_blocks) - 2 else "night")
+            )
+            final_tod = ai_dir.get("time_of_day") or inferred_tod
 
-            # Extract semantic novel scene objects (e.g. flying_saucer, magic_portal, dinosaur_skeleton, campfire)
-            extracted_target_objs = cls._extract_novel_scene_objects(full_scene_text, prop)
+            # Extract semantic novel scene objects prioritizing collected visual text first!
+            extracted_target_objs = cls._extract_novel_scene_objects(visual_text or non_dialogue_context, prop)
+            if len(extracted_target_objs) < 3:
+                for fallback_obj in cls._extract_novel_scene_objects(full_scene_text, prop):
+                    if fallback_obj not in extracted_target_objs:
+                        extracted_target_objs.append(fallback_obj)
             if ai_dir.get("target_objects") and isinstance(ai_dir["target_objects"], list):
                 for obj in ai_dir["target_objects"]:
                     clean_obj = str(obj).lower().strip().replace(" ", "_")
@@ -5626,7 +5868,7 @@ class LLMService:
                 active_characters=[c.id for c in active_list],
                 target_objects=extracted_target_objs[:3],
                 stage_placements=placements,
-                active_speaker_id=active_speaker,
+                active_speaker_id=None if active_speaker == "narrator" else active_speaker,
                 action_phases=action_phases,
                 camera_choreography=cam_choreo
             )

@@ -1,4 +1,5 @@
 import os
+import re
 import math
 import wave
 import base64
@@ -78,6 +79,28 @@ def _smooth_step(t: float) -> float:
     return t * t * (3.0 - 2.0 * t)
 
 class VideoEngine:
+    @staticmethod
+    def _is_visual_text_leak(text: Optional[str], scene: Scene) -> bool:
+        """Return True when candidate narration duplicates the scene's visual cue/prompt."""
+        clean = re.sub(r"\s+", " ", (text or "")).strip().lower()
+        if not clean or len(clean) <= 15:
+            return False
+        vis_norm = re.sub(
+            r"\s+", " ", f"{getattr(scene, 'visual_cue', None) or ''} {getattr(scene, 'visual_prompt', None) or ''}"
+        ).strip().lower()
+        return bool(vis_norm and clean in vis_norm)
+
+    @staticmethod
+    def _write_silent_wav(path: Path, duration_seconds: float = 3.8, sample_rate: int = 16000) -> Path:
+        """Create a silent mono 16-bit PCM WAV track for pure visual scenes without spoken audio."""
+        num_frames = max(int(max(1.0, duration_seconds) * sample_rate), sample_rate)
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(b"\x00\x00" * num_frames)
+        return path
+
     @classmethod
     def get_job(cls, job_id: str) -> Optional[RenderJobStatus]:
         return _jobs_db.get(job_id)
@@ -144,11 +167,26 @@ class VideoEngine:
             scene_start_frame = current_frame
             line_timelines: List[FrameTimelineLine] = []
 
+            vis_norm = re.sub(
+                r"\s+", " ", f"{getattr(sc, 'visual_cue', None) or ''} {getattr(sc, 'visual_prompt', None) or ''}"
+            ).strip().lower()
             if sc.dialogue_lines and len(sc.dialogue_lines) > 0:
                 for l_idx, line in enumerate(sc.dialogue_lines):
+                    spk_raw = (getattr(line, "speaker", None) or "hero").strip().lower()
+                    spk_id_raw = (getattr(line, "speaker_id", None) or "").strip().lower()
+                    spk_name_raw = (getattr(line, "speaker_name", None) or "").strip().lower()
+                    is_narr_line = (
+                        spk_raw == "narrator"
+                        or spk_id_raw == "narrator"
+                        or any(k in spk_name_raw for k in ("narrator", "storyteller", "voiceover"))
+                    )
                     if not line.audio_url and line.text:
                         try:
-                            speaker_voice = req.render_config.companion_voice_id if line.speaker == "companion" else req.render_config.voice_id
+                            speaker_voice = (
+                                (getattr(req.render_config, "narrator_voice_id", None) or "en-US-ChristopherNeural")
+                                if is_narr_line
+                                else (req.render_config.companion_voice_id if line.speaker == "companion" else req.render_config.voice_id)
+                            )
                             aud_req = GenerateAudioRequest(
                                 text=line.text,
                                 voice_id=line.voice_id or speaker_voice or "en-US-GuyNeural",
@@ -162,16 +200,24 @@ class VideoEngine:
                         except Exception as e:
                             print(f"[FrameRender] Voice gen fallback for line {l_idx}: {e}")
 
+                    raw_char_id = getattr(line, "character_id", None)
+                    if not raw_char_id and not is_narr_line:
+                        cand_sid = getattr(line, "speaker_id", None)
+                        if cand_sid and cand_sid not in ("narrator", "all_characters"):
+                            raw_char_id = cand_sid
+                    line_char_id = None if is_narr_line else raw_char_id
+                    line_lip_id = None if is_narr_line else getattr(line, "lip_sync_target_id", None)
+
                     dur = line.duration_seconds or max(2.0, len(line.text.split()) * 0.35)
                     frames = max(12, int(dur * fps))
                     line_timelines.append(FrameTimelineLine(
                         dialogue_id=getattr(line, "dialogue_id", None) or f"dlg_{s_idx}_{l_idx+1}",
                         line_index=l_idx,
-                        speaker=line.speaker,
-                        speaker_id=getattr(line, "speaker_id", None),
+                        speaker="narrator" if is_narr_line else line.speaker,
+                        speaker_id="narrator" if is_narr_line else getattr(line, "speaker_id", None),
                         speaker_name=getattr(line, "speaker_name", "") or "",
-                        character_id=getattr(line, "character_id", None) or getattr(line, "speaker_id", None),
-                        lip_sync_target_id=getattr(line, "lip_sync_target_id", None),
+                        character_id=line_char_id,
+                        lip_sync_target_id=line_lip_id,
                         text=line.text,
                         audio_url=line.audio_url,
                         subtitle_words=line.subtitle_words or [],
@@ -183,11 +229,14 @@ class VideoEngine:
                 scene_frames = current_frame - scene_start_frame
                 scene_dur = scene_frames / fps
             else:
-                if not sc.audio_url and sc.narration_text:
+                nar_clean = (sc.narration_text or "").strip()
+                is_visual_leak = bool(nar_clean and len(nar_clean) > 15 and nar_clean.lower() in vis_norm)
+                nar_spoken = "" if is_visual_leak else nar_clean
+                if not sc.audio_url and nar_spoken:
                     try:
                         aud_req = GenerateAudioRequest(
-                            text=sc.narration_text,
-                            voice_id=req.render_config.voice_id or "en-US-GuyNeural",
+                            text=nar_spoken,
+                            voice_id=getattr(req.render_config, "narrator_voice_id", None) or "en-US-ChristopherNeural",
                             speed=1.0
                         )
                         aud_resp = await TTSService.generate_speech(aud_req)
@@ -197,19 +246,19 @@ class VideoEngine:
                     except Exception as e:
                         print(f"[FrameRender] Narration gen fallback: {e}")
 
-                sc_dur = sc.duration_seconds or max(3.0, (sc.narration_text or "").count(" ") * 0.35 + 2.0)
+                sc_dur = sc.duration_seconds or (max(3.0, nar_spoken.count(" ") * 0.35 + 2.0) if nar_spoken else 3.8)
                 sc_frames = max(24, int(sc_dur * fps))
                 line_timelines.append(FrameTimelineLine(
                     dialogue_id=f"dlg_{s_idx}_narr",
                     line_index=0,
                     speaker="narrator",
                     speaker_id="narrator",
-                    speaker_name="Narrator",
+                    speaker_name="Narrator" if nar_spoken else "",
                     character_id=None,
                     lip_sync_target_id=None,
-                    text=sc.narration_text or "",
-                    audio_url=sc.audio_url,
-                    subtitle_words=sc.subtitle_words or [],
+                    text=nar_spoken,
+                    audio_url=sc.audio_url if nar_spoken else None,
+                    subtitle_words=(sc.subtitle_words or []) if nar_spoken else [],
                     start_frame=current_frame,
                     frames=sc_frames
                 ))
@@ -648,21 +697,29 @@ class VideoEngine:
                     scene.duration_seconds = max(3.0, round(cursor_t, 1))
                     scene.subtitle_words = merged_words
                 else:
-                    if scene.audio_url and scene.audio_url.startswith("/storage/audio/"):
+                    nar_clean = (scene.narration_text or "").strip()
+                    nar_spoken = "" if cls._is_visual_text_leak(nar_clean, scene) else nar_clean
+                    if nar_spoken and scene.audio_url and scene.audio_url.startswith("/storage/audio/"):
                         audio_candidate = STORAGE_DIR / scene.audio_url.replace("/storage/", "")
                         if audio_candidate.exists():
                             audio_file = audio_candidate
 
-                    if not audio_file:
+                    if not audio_file and nar_spoken:
+                        nar_voice = getattr(req, "narrator_voice_id", None) or "en-US-ChristopherNeural"
                         audio_res = await TTSService.generate_speech(GenerateAudioRequest(
                             scene_index=idx,
-                            text=scene.narration_text,
-                            voice_id=req.voice_id
+                            text=nar_spoken,
+                            voice_id=nar_voice
                         ))
                         scene.audio_url = audio_res.audio_url
                         scene.duration_seconds = audio_res.duration_seconds
                         scene.subtitle_words = audio_res.subtitle_words
                         audio_file = STORAGE_DIR / audio_res.audio_url.replace("/storage/", "")
+                    elif not audio_file:
+                        dur_sec = float(scene.duration_seconds or 3.8)
+                        scene.duration_seconds = dur_sec
+                        scene.subtitle_words = []
+                        audio_file = cls._write_silent_wav(temp_dir / f"scene_{idx}_silence.wav", dur_sec)
 
                 scene._resolved_audio_path = str(audio_file)
                 total_duration += float(scene.duration_seconds or 4.0)
@@ -1566,14 +1623,16 @@ class VideoEngine:
                     track_idx += 1
                     current_time += step_dur
             else:
-                text = scene.narration_text or scene.visual_prompt or ""
-                start_s = current_time
-                end_s = current_time + dur
-                lines.append(f"{track_idx}")
-                lines.append(f"{cls._format_srt_timestamp(start_s)} --> {cls._format_srt_timestamp(end_s)}")
-                lines.append(text)
-                lines.append("")
-                track_idx += 1
+                text = (scene.narration_text or "").strip()
+                vis_norm = f"{getattr(scene, 'visual_cue', None) or ''} {getattr(scene, 'visual_prompt', None) or ''}".lower()
+                if text and not (len(text) > 15 and text.lower() in vis_norm):
+                    start_s = current_time
+                    end_s = current_time + dur
+                    lines.append(f"{track_idx}")
+                    lines.append(f"{cls._format_srt_timestamp(start_s)} --> {cls._format_srt_timestamp(end_s)}")
+                    lines.append(text)
+                    lines.append("")
+                    track_idx += 1
                 current_time += dur
 
         return "\n".join(lines)
@@ -1601,12 +1660,14 @@ class VideoEngine:
                     lines.append("")
                     current_time += step_dur
             else:
-                text = scene.narration_text or scene.visual_prompt or ""
-                start_s = current_time
-                end_s = current_time + dur
-                lines.append(f"{cls._format_vtt_timestamp(start_s)} --> {cls._format_vtt_timestamp(end_s)}")
-                lines.append(text)
-                lines.append("")
+                text = (scene.narration_text or "").strip()
+                vis_norm = f"{getattr(scene, 'visual_cue', None) or ''} {getattr(scene, 'visual_prompt', None) or ''}".lower()
+                if text and not (len(text) > 15 and text.lower() in vis_norm):
+                    start_s = current_time
+                    end_s = current_time + dur
+                    lines.append(f"{cls._format_vtt_timestamp(start_s)} --> {cls._format_vtt_timestamp(end_s)}")
+                    lines.append(text)
+                    lines.append("")
                 current_time += dur
 
         return "\n".join(lines)

@@ -47,6 +47,8 @@ from models.schemas import (
     AnalyticsMetricSummary,
     SceneCostItem,
     SubtitleExportResponse,
+    RenderVideoRequest,
+    StartFrameRenderRequest,
 )
 from services.character_service import CharacterService
 from services.llm_service import LLMService
@@ -3338,7 +3340,266 @@ Rexy: "That's a great idea! Please be careful, Sky!"
     print("  ✓ Header.tsx responsive breakpoints, compact laptop labels & scrollable drawer/dropdowns verified")
 
     print("\n" + "=" * 70)
-    print("ALL 58 VERIFICATION SUITES PASSED WITH 100% SUCCESS!")
+    print("[TEST 59] Verifying Lighting Calibration, Live Frontend Motion & Visual-First Sync")
+    print("=" * 70)
+
+    engine_v59 = (root_dir / "frontend" / "lib" / "threeCartoonEngine.ts").read_text(encoding="utf-8")
+    assert "environmentIntensity = 0.72" in engine_v59
+    assert "blending: THREE.NormalBlending" in engine_v59
+    assert "export function resolveVisualDirectives(" in engine_v59
+    assert "export function resolveScenePhaseActions(" in engine_v59
+    assert "wantsSunRays" in engine_v59
+    assert "isBreezeSway" in engine_v59
+
+    bp_v59 = (root_dir / "frontend" / "lib" / "threeBeatProps.ts").read_text(encoding="utf-8")
+    assert "soft translucent atmospheric shaft without character washout" in bp_v59
+
+    canvas_v59 = (root_dir / "frontend" / "components" / "ThreeCharacterCanvas.tsx").read_text(encoding="utf-8")
+    assert "hemiLightRef" in canvas_v59 and "dirLightRef" in canvas_v59 and "rimLightRef" in canvas_v59
+    assert "moveAcrossScene: activeDirectives.hasMotionCue" in canvas_v59
+    assert "moveAcrossScene: false" not in canvas_v59
+
+    theater_v59 = (root_dir / "frontend" / "components" / "ThreeMovieTheater.tsx").read_text(encoding="utf-8")
+    assert "resolveVisualDirectives" in theater_v59 and "resolveScenePhaseActions" in theater_v59
+    assert "1.15" in theater_v59
+
+    scard_v59 = (root_dir / "frontend" / "components" / "SceneCard.tsx").read_text(encoding="utf-8")
+    assert "targetObjects={scene.target_objects}" in scard_v59
+    assert "resolveVisualDirectives" in scard_v59
+
+    # Visual-first Story Extraction: collected [Visual] overrides conflicting casual dialogue cues
+    vis_priority_story = (
+        "Title: Moonlight Expedition\n\n"
+        "Scene 1: Waterfall Crossing\n"
+        "Visual: At night under starry moonlight beside a cascading waterfall, Leo sprints along the wet rocks while Coco flies gracefully above glowing mushrooms.\n"
+        "Leo: \"Remember this morning back in our sunny cottage?\"\n"
+        "Coco: \"Chirp! Keep moving!\"\n\n"
+        "Scene 2: Crystal Discovery\n"
+        "Visual: Maya crouches down beside a glowing moon crystal, carefully inspects the etched symbols, then cheers joyfully.\n"
+        "Maya: \"Let's check this!\"\n"
+    )
+    vis_res = await LLMService.analyze_full_story_pipeline(vis_priority_story, gemini_key=None)
+    assert len(vis_res.scenes) == 2
+    s1, s2 = vis_res.scenes[0], vis_res.scenes[1]
+    assert s1.environment == "magical_waterfall", f"Expected magical_waterfall from visual, got {s1.environment}"
+    assert s1.time_of_day == "night", f"Expected night from visual, got {s1.time_of_day}"
+    assert s1.action == "run", f"Expected hero action run from visual, got {s1.action}"
+    assert s1.companion_action == "fly", f"Expected companion_action fly from visual, got {s1.companion_action}"
+    assert "giant_mushroom" in (s1.target_objects or []), f"Missing mushroom in target_objects: {s1.target_objects}"
+    assert s2.action_phases and [p.action for p in s2.action_phases if p.actor_id == "hero"] == ["crouch", "inspect", "cheer"], (
+        f"Expected dynamic sequential hero phases [crouch, inspect, cheer], got {[p.action for p in s2.action_phases]}"
+    )
+    print("  ✓ Lighting calibration, non-additive rays, reactive canvas lights, live motion & visual-first backend extraction verified")
+
+    print("\n" + "=" * 70)
+    print("[TEST 60] Verifying Strict Narrator/Visual Lip-Sync Isolation & Multi-Paragraph Screenplays")
+    print("=" * 70)
+
+    canvas_v60 = (root_dir / "frontend" / "components" / "ThreeCharacterCanvas.tsx").read_text(encoding="utf-8")
+    assert ": 0.0;" in canvas_v60 and "0.05" not in canvas_v60, "Leaking 0.05 mouth pulse found in ThreeCharacterCanvas.tsx"
+    assert 'talkingNow && (lipSyncDemo || speakerRef.current === "hero") ? mouthPulse : 0.0' in canvas_v60
+    assert 'talkingNow && !lipSyncDemo && speakerRef.current === "companion" ? mouthPulse : 0.0' in canvas_v60
+
+    scard_v60 = (root_dir / "frontend" / "components" / "SceneCard.tsx").read_text(encoding="utf-8")
+    assert 'useState<"hero" | "companion" | "narrator" | "none">("none")' in scard_v60
+    assert 'activeSpeaker !== "narrator" && activeSpeaker !== "none"' in scard_v60
+
+    theater_v60 = (root_dir / "frontend" / "components" / "ThreeMovieTheater.tsx").read_text(encoding="utf-8")
+    assert "hasCharacterSpeakerTarget" in theater_v60
+    assert 'else { targetId = primaryChar?.id || "hero"; }' not in theater_v60
+
+    engine_v60 = (root_dir / "frontend" / "lib" / "threeCartoonEngine.ts").read_text(encoding="utf-8")
+    assert "allowLipSync" in engine_v60 and "cozy_wooden_cabin:" in engine_v60
+
+    multi_para_screenplay = (
+        "# Title: The Lazy Rabbit – A Lesson About Hard Work\n\n"
+        "## Character Consistency Guide\n\n"
+        "**Benny – The Rabbit**\n"
+        "A cute, small, fluffy white rabbit with soft white fur.\n\n"
+        "**Sammy – The Squirrel**\n"
+        "A small orange-brown squirrel who gathers acorns.\n\n"
+        "**Daisy – The Deer**\n"
+        "A gentle light-brown deer gathering fruits.\n\n"
+        "**Oliver – The Turtle**\n"
+        "An elderly green turtle walking with a woven basket.\n\n"
+        "## Scene 1: The Beautiful Green Forest\n\n"
+        "**Visual:**\n\n"
+        "Establish a breathtaking colorful 3D animated forest during a sunny morning with tall oak trees.\n\n"
+        "On the left side, a narrow sparkling river flows gently beside colorful mushrooms while butterflies fly.\n\n"
+        "Under an oak tree, Benny is sleeping peacefully on soft green grass.\n\n"
+        "**Lighting & Atmosphere:** Warm golden morning sunlight and vibrant natural colors.\n\n"
+        "**Narrator:** \"Once upon a time, there lived a little white rabbit named Benny.\"\n\n"
+        "**Benny:** \"Five more minutes! I don't want to wake up!\"\n\n"
+        "## Scene 2: Benny Refuses to Work\n\n"
+        "**Visual:**\n\n"
+        "Benny slowly wakes up beneath the oak tree while Sammy runs gathering acorns.\n\n"
+        "**Squirrel:** \"Good morning, Benny! Help us collect food!\"\n\n"
+        "**Benny:** \"I'll do it tomorrow!\"\n\n"
+        "**Deer:** \"Winter is coming soon, Benny!\"\n\n"
+        "## Scene 6: Cozy Cabin Dinner\n\n"
+        "**Visual:**\n\n"
+        "Show the interior of Sammy's cozy wooden house during the snowy evening with a stone fireplace and orange flames while snow is visible through the small window.\n\n"
+        "**Turtle:** \"Tomorrow is a new opportunity.\"\n\n"
+        "**Benny:** \"I promise to work hard!\"\n\n"
+        "**Background Animation:** Fireplace flames flicker while snowflakes drift outside the window.\n\n"
+        "## Scene 7: A New Beginning\n\n"
+        "**Visual:**\n\n"
+        "Begin with a seasonal transition from winter into spring as snow gradually melting feeds streams and colorful flowers bloom in the community vegetable garden.\n\n"
+        "**Narrator:** \"Benny discovered that hard work makes life wonderful!\"\n\n"
+        "**Ending:** Hold the final wide shot before fading out.\n"
+    )
+    mp_res = await LLMService.analyze_full_story_pipeline(multi_para_screenplay, gemini_key=None)
+    assert len(mp_res.scenes) == 4, f"Expected 4 scenes, got {len(mp_res.scenes)}"
+    bad_cast = [c.name for c in mp_res.characters if any(b in c.name.lower() for b in ("background", "lighting", "ending", "visual", "guide"))]
+    assert not bad_cast, f"Structural headers leaked into characters: {bad_cast}"
+    for sc in mp_res.scenes:
+        for dl in sc.dialogue_lines:
+            assert "establish a breathtaking" not in dl.text.lower()
+            assert "fireplace flames flicker" not in dl.text.lower()
+            assert "hold the final wide shot" not in dl.text.lower()
+            if dl.speaker == "narrator":
+                assert dl.lip_sync_target_id is None and dl.character_id is None, f"Narrator leaked lip_sync_target_id: {dl}"
+    assert "sparkling river" in mp_res.scenes[0].visual_prompt.lower() and "sleeping peacefully" in mp_res.scenes[0].visual_prompt.lower()
+    assert mp_res.scenes[2].environment == "cozy_wooden_cabin", f"Expected cozy_wooden_cabin interior, got {mp_res.scenes[2].environment}"
+    assert mp_res.scenes[3].environment == "flower_meadow", f"Expected flower_meadow spring transition, got {mp_res.scenes[3].environment}"
+    assert mp_res.scenes[3].active_speaker_id is None, f"Narrator-only scene set active_speaker_id={mp_res.scenes[3].active_speaker_id}"
+    print("  ✓ Multi-paragraph Visual collection, zero narrator/visual lip-sync, species binding & cozy/spring environments verified")
+
+    print("\n" + "=" * 70)
+    print("  [TEST 61] Verifying Narrator Cast Exclusion, Video Lip-Sync Guard & Character Lighting Calibration")
+    print("=" * 70)
+
+    # A. Narrator must never materialize as char_narrator_owl in story casts
+    lazy_rabbit_req = ScriptRequest(story_prompt=multi_para_screenplay, target_duration=24)
+    lazy_hero, lazy_comp, lazy_cast = await LLMService._resolve_cast_from_script(
+        lazy_rabbit_req, CharacterService.list_characters()[0], None, gemini_key="", is_urdu=False
+    )
+    lazy_cast_ids = [c.id for c in lazy_cast]
+    assert "char_narrator_owl" not in lazy_cast_ids, f"char_narrator_owl leaked into _resolve_cast_from_script: {lazy_cast_ids}"
+    assert "char_narrator_owl" not in [c.id for c in mp_res.characters], (
+        f"char_narrator_owl leaked into analyze_full_story_pipeline: {[c.id for c in mp_res.characters]}"
+    )
+
+    # Explicit 'Professor Hoot' still resolves when intentionally scripted as an actor
+    explicit_hoot_req = ScriptRequest(
+        story_prompt='**Scene 1**\n**Visual:** Night oak tree.\n**Professor Hoot:** "Welcome to the woods!"',
+        target_duration=15,
+    )
+    hoot_hero, _, hoot_cast = await LLMService._resolve_cast_from_script(
+        explicit_hoot_req, CharacterService.list_characters()[0], None, gemini_key="", is_urdu=False
+    )
+    assert hoot_hero.id == "char_narrator_owl" or any(c.id == "char_narrator_owl" for c in hoot_cast), (
+        "Explicit 'Professor Hoot' character script should still match char_narrator_owl"
+    )
+
+    scast_code = (root_dir / "frontend" / "lib" / "sceneCast.ts").read_text(encoding="utf-8")
+    assert '"char_narrator"' in scast_code and '"voiceover"' in scast_code
+    assert "export function isNarratorProxyCharacter(" in scast_code
+
+    dir_prompt_code = (root_dir / "frontend" / "components" / "DirectorPrompt.tsx").read_text(encoding="utf-8")
+    assert 'c.id !== "char_narrator_owl"' in dir_prompt_code
+
+    # B. Pure visual scenes must stay silent & start_frame_render + SRT/VTT must not leak visuals or narrator targets
+    pure_vis_story = (
+        "# Title: Silent Meadow Morning\n\n"
+        "## Scene 1: Morning Sunlight\n\n"
+        "**Visual:**\n\n"
+        "Sunlight streams through tall ancient oak trees onto fresh green grass while Benny sleeps peacefully beside a sparkling river.\n\n"
+        "**Lighting & Atmosphere:** Warm golden morning glow.\n"
+    )
+    pv_script = await LLMService.generate_script(ScriptRequest(story_prompt=pure_vis_story, target_duration=15))
+    assert len(pv_script.scenes) >= 1
+    assert pv_script.scenes[0].dialogue_lines == [], f"Pure visual scene synthesized spoken dialogue: {pv_script.scenes[0].dialogue_lines}"
+    assert pv_script.scenes[0].narration_text == "", f"Pure visual scene leaked visual into narration_text: {pv_script.scenes[0].narration_text!r}"
+
+    pv_analysis = await LLMService.analyze_full_story_pipeline(pure_vis_story, gemini_key=None)
+    assert pv_analysis.scenes[0].dialogue_lines == []
+
+    # Verify start_frame_render keeps character_id=None and lip_sync_target_id=None for Narrator lines & visual scenes
+    narr_line = DialogueLine(
+        dialogue_id="dlg_narr_check",
+        speaker="narrator",
+        speaker_id="narrator",
+        speaker_name="Narrator",
+        character_id=None,
+        lip_sync_target_id=None,
+        text="Once upon a time in the oak forest.",
+        audio_url="/storage/audio/test_noop.mp3",
+        duration_seconds=3.0,
+    )
+    narr_scene = Scene(
+        scene_index=0,
+        narration_text="Once upon a time in the oak forest.",
+        visual_prompt="Benny sleeping beneath oak trees",
+        dialogue_lines=[narr_line],
+        duration_seconds=3.0,
+    )
+    vis_only_scene = Scene(
+        scene_index=1,
+        narration_text="",
+        visual_prompt="A secret ancient oak grove glows under morning light.",
+        dialogue_lines=[],
+        duration_seconds=3.8,
+    )
+    frame_req = StartFrameRenderRequest(
+        render_config=RenderVideoRequest(
+            project_title="Isolation Check",
+            character=lazy_hero,
+            scenes=[narr_scene, vis_only_scene],
+        ),
+        fps=24,
+    )
+    frame_sess = await VideoEngine.start_frame_render(frame_req)
+    try:
+        tl0 = frame_sess.scenes_timeline[0].lines[0]
+        assert tl0.character_id is None and tl0.lip_sync_target_id is None, (
+            f"Narrator frame timeline leaked character_id={tl0.character_id}, lip_sync={tl0.lip_sync_target_id}"
+        )
+        tl1 = frame_sess.scenes_timeline[1].lines[0]
+        assert tl1.text == "" and tl1.character_id is None and tl1.lip_sync_target_id is None, (
+            f"Pure visual timeline leaked text={tl1.text!r} or char={tl1.character_id}"
+        )
+    finally:
+        VideoEngine.delete_job(frame_sess.job_id)
+
+    srt_out = VideoEngine.export_srt([vis_only_scene])
+    vtt_out = VideoEngine.export_vtt([vis_only_scene])
+    assert "ancient oak grove" not in srt_out.lower(), f"Visual prompt leaked into SRT: {srt_out}"
+    assert "ancient oak grove" not in vtt_out.lower(), f"Visual prompt leaked into VTT: {vtt_out}"
+
+    theater_v61 = (root_dir / "frontend" / "components" / "ThreeMovieTheater.tsx").read_text(encoding="utf-8")
+    assert "function isVisualOrNarratorSpeechLine(" in theater_v61
+    sb_v61 = (root_dir / "frontend" / "components" / "Storyboard.tsx").read_text(encoding="utf-8")
+    assert 'speaker: "narrator"' in sb_v61 and "lip_sync_target_id: null" in sb_v61
+
+    # C. Character-first bright studio illumination & moderated GTAO occlusion
+    assert "environmentIntensity = 0.72" in engine_v59 and 'new THREE.Color("#F1F5F9")' in engine_v59
+    assert "gtaoPass.blendIntensity = 0.34" in canvas_v60
+    assert "nextCfg.sunIntensity * 0.92" in canvas_v60
+    assert "frontFillRef.current" in canvas_v60 and "0.05" not in canvas_v60
+    assert "gtaoPass.blendIntensity = 0.38" in theater_v61
+    assert "frontFillLightRef.current" in theater_v61 and "lCfg.sunIntensity * 0.92" in theater_v61
+    assert "1.15" in theater_v61
+
+    # D. Built-in demo screenplays in DirectorPrompt.tsx parse cleanly without split-line speaker bugs
+    import re as _re_demo
+    assert not _re_demo.search(r"\*\*[A-Za-z ]+:\*\*\s*\r?\n+\s*\"", dir_prompt_code), (
+        "Found split-line speaker/dialogue break inside DirectorPrompt.tsx"
+    )
+    mf_m = _re_demo.search(r"const MAGICAL_FOREST_SCRIPT = `([\s\S]*?)`;", dir_prompt_code)
+    lr_m = _re_demo.search(r"const LAZY_RABBIT_SCRIPT = `([\s\S]*?)`;", dir_prompt_code)
+    assert mf_m and lr_m, "Missing demo script templates in DirectorPrompt.tsx"
+    mf_parsed = await LLMService.analyze_full_story_pipeline(mf_m.group(1), gemini_key=None)
+    assert len(mf_parsed.scenes) == 7, f"Expected 7 MAGICAL_FOREST scenes, got {len(mf_parsed.scenes)}"
+    assert all(len(sc.dialogue_lines) >= 2 for sc in mf_parsed.scenes), "Dialogue lines dropped in MAGICAL_FOREST_SCRIPT"
+    assert not any("mysterious" in c.name.lower() or c.id == "char_narrator_owl" for c in mf_parsed.characters)
+    lr_parsed = await LLMService.analyze_full_story_pipeline(lr_m.group(1), gemini_key=None)
+    assert len(lr_parsed.scenes) == 8, f"Expected 8 LAZY_RABBIT scenes, got {len(lr_parsed.scenes)}"
+    assert "char_narrator_owl" not in [c.id for c in lr_parsed.characters]
+    print("  ✓ Narrator exclusion, video/timeline/SRT lip-sync isolation, demo formats & lighting verified")
+
+    print("\n" + "=" * 70)
+    print("ALL 61 VERIFICATION SUITES PASSED WITH 100% SUCCESS!")
     print("=" * 70)
 
 if __name__ == "__main__":

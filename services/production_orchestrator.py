@@ -167,7 +167,7 @@ class ProductionOrchestrator:
                             sc.action = "walk"
                         if not sc.action_phases:
                             sc.action_phases = LLMService._extract_action_phases(
-                                sc.narration_text or sc.visual_prompt,
+                                sc.visual_cue or sc.visual_prompt or sc.narration_text or "",
                                 float(sc.duration_seconds or 4.5),
                                 sc.action,
                             )
@@ -222,8 +222,12 @@ class ProductionOrchestrator:
                             if sc.dialogue_lines[0].audio_url:
                                 sc.audio_url = sc.dialogue_lines[0].audio_url
                                 sc.subtitle_words = sc.dialogue_lines[0].subtitle_words
-                        elif (sc.narration_text or "").strip() and not sc.audio_url:
-                            v_id = chars[0].voice_id if chars and chars[0].voice_id else "en-US-ChristopherNeural"
+                        elif (
+                            (sc.narration_text or "").strip()
+                            and not sc.audio_url
+                            and (sc.narration_text or "").strip().lower() not in f"{sc.visual_cue or ''} {sc.visual_prompt or ''}".lower()
+                        ):
+                            v_id = "en-US-ChristopherNeural"
                             try:
                                 aud = await asyncio.wait_for(
                                     TTSService.generate_speech(
@@ -237,6 +241,9 @@ class ProductionOrchestrator:
                                 stems += 1
                             except Exception:
                                 sc.duration_seconds = sc.duration_seconds or max(3.0, round(len(sc.narration_text.split()) * 0.38, 1))
+                        elif not sc.dialogue_lines:
+                            # Pure visual scene without dialogue: preserve visual beat duration with zero TTS speech
+                            sc.duration_seconds = sc.duration_seconds or 3.8
                     run.audio_stems_generated = stems
                     stage.details = f"Generated & time-locked {stems} neural speech/viseme audio stems."
 

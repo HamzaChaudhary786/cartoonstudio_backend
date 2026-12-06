@@ -32,7 +32,7 @@ HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "8000"))
 CORS_ORIGINS = [
     origin.strip().rstrip("/")
-    for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    for origin in os.getenv("CORS_ORIGINS", "https://cartoonstudio-frontend.vercel.app,http://127.0.0.1:3000").split(",")
     if origin.strip()
 ]
 CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", r"https://.*\.vercel\.app").strip()

@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: anima-3d-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: studio-storage
+      mountPath: /app/storage
+      sizeGB: 10
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: UVICORN_RELOAD
+        value: "false"
+      - key: STORAGE_DIR
+        value: /app/storage
+      - key: CORS_ORIGINS
+        value: https://your-vercel-app.vercel.app,http://localhost:3000
+      - key: CORS_ORIGIN_REGEX
+        value: https://.*\.vercel\.app
+      - key: PREFERRED_PROVIDER
+        value: pollinations
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: HF_TOKEN
+        sync: false

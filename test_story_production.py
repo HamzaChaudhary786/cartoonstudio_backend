@@ -3307,6 +3307,8 @@ Rexy: "That's a great idea! Please be careful, Sky!"
     assert (root_dir / "backend" / ".env.example").exists()
     dockerfile_txt = (root_dir / "backend" / "Dockerfile").read_text(encoding="utf-8")
     assert "ffmpeg" in dockerfile_txt and "uvicorn main:app" in dockerfile_txt
+    reqs_txt = (root_dir / "backend" / "requirements.txt").read_text(encoding="utf-8")
+    assert "python-multipart" in reqs_txt
     render_yaml = (root_dir / "render.yaml").read_text(encoding="utf-8")
     assert "/api/health" in render_yaml and "/app/storage" in render_yaml
     railway_toml = (root_dir / "backend" / "railway.toml").read_text(encoding="utf-8")
